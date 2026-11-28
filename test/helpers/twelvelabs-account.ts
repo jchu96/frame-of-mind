@@ -12,6 +12,8 @@ export class TwelveLabsAccount {
   indexing = false;
   indexExpiresAt:string|null = null;
   searchRows = (video_id:string):unknown[] => [{video_id,rank:1,start:4,end:13,transcription:"SPOKEN_FIXTURE_MARKER"}];
+  searchResponse?:()=>Response;
+  readonly requestMediaBytes:number[] = [];
   placement:{start:number;end:number}|null = {start:125,end:275};
   gradeReply = (task:Record<string,unknown>):Record<string,unknown> => ({
     ...verdict, ...(JSON.stringify(task.response_format).includes("placement") && {placement:this.placement}),
@@ -54,6 +56,7 @@ export class TwelveLabsAccount {
     const form = request.headers.get("content-type")?.startsWith("multipart/") ? await request.formData() : undefined;
     const body = form ? JSON.stringify([...form].map(([name,value])=>[name,typeof value === "string" ? value : value.name])) : await request.text();
     const metadata = form?.get("user_metadata");
+    this.requestMediaBytes.push(form ? [...form.values()].reduce((bytes,value)=>bytes+(typeof value==="string" ? 0 : value.size),0) : 0);
     const operation = typeof metadata === "string" ? JSON.parse(metadata).operationId : request.headers.get("Idempotency-Key") ?? undefined;
     this.requests.push({method,path,url:request.url,body,operation});
     this.onRequest();
@@ -106,9 +109,11 @@ export class TwelveLabsAccount {
       }
     }
     if (method === "POST" && path === "/search") {
+      if (this.searchResponse) return this.searchResponse();
       const index = String(form?.get("index_id"));
       if (!this.indexes.has(index)) return Response.json({}, {status:404});
-      const rows = [...this.entries.values()].filter(entry=>entry.index_id===index).flatMap(entry=>this.searchRows(entry._id));
+      const ids = JSON.parse(String(form?.get("filter") ?? "{}")).id as string[]|undefined;
+      const rows = [...this.entries.values()].filter(entry=>entry.index_id===index && (!ids || ids.includes(entry._id))).flatMap(entry=>this.searchRows(entry._id));
       return Response.json({data:rows,page_info:{total_results:rows.length}});
     }
     if (method === "GET" && path === "/assets") return page(Array.from(this.assets,_id=>({_id})));

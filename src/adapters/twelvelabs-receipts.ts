@@ -79,7 +79,7 @@ export function pendingMultipartCount(records:ReadableReceipts["records"], scope
   return records.filter(({receipt})=>receipt.reason==="multipart-unfinished" && (!scope || receipt.accountScope===scope)).length;
 }
 
-function accountScope(key:string) {
+export function accountScope(key:string) {
   return createHash("sha256").update("twelvelabs account\0").update(key).digest("hex");
 }
 

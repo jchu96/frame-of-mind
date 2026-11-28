@@ -1,3 +1,4 @@
+import { requireShootRoute, shootFailureMessage } from "./services/shoot-search.js";
 import { libraryName, RecordingLibrary } from "./services/recording-library.js";
 import { evidenceKind } from "./domain/engine-receipts.js";
 import { knownIndexExpiries, pendingMultipartCount, readScratchReceipts } from "./adapters/twelvelabs-receipts.js";
@@ -17,10 +18,10 @@ import { OptionError, UsageError, faultCode } from "./domain/contract-error.js";
 import { createHash } from "node:crypto";
 import { access, readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { Command, Option } from "commander";
+import { Command, CommanderError, Option } from "commander";
 import { z } from "zod";
 import {
-  analyzeMeeting,
+  analyzeMeeting, createDefaultAnalysisOrchestrator,
   MAX_DETAIL_CONCURRENCY,
   type AnalysisProgressEvent,
   type AnalyzeOptions,
@@ -107,6 +108,7 @@ export interface AnalyzeCliFlags {
   thinkingLevel?: ThinkingLevel;
   output: string;
   maxMoments: string;
+  maxShootMoments?: string;
   candidates?: string;
   route?: string;
   proposer?: string;
@@ -355,7 +357,7 @@ program
   .description("Analyze one video with optional Bluedot, Granola, or local context.")
   .addHelpText("after", transcriptionHelp)
   .argument("[meeting-id]", "Provider meeting/note ID; omit with --source none")
-  .requiredOption("--source <provider>", "Context provider: bluedot, granola, file, or none")
+  .option("--source <provider>", "Context provider: bluedot, granola, file, or none")
   .option("--granola-transport <transport>", "Granola context transport: mcp or api", "mcp")
   .option("--recipe <id>", "Built-in recipe", "issue-review")
   .option("--recipe-file <path>", "Custom JSON recipe; overrides --recipe")
@@ -391,6 +393,7 @@ program
   .addOption(new Option("--twelve-labs-shape <shape>", "Pegasus proposal structure").choices(["flat","lines"]))
   .option("--dry-run", "Preview the analysis route without a provider request")
   .option("--candidates <file>", "Grade a candidates document on the original recording clock")
+  .option("--max-shoot-moments <n>", "Maximum grading windows across the library (defaults to --max-moments)")
   .option("--max-moments <n|all>", "First N eligible candidates in document order, or all eligible candidates", "10")
   .option("--note <name=path>", "Per-run UTF-8 text or Markdown reference (repeatable, up to 8)", (value: string, previous: string[]) => [...previous, value], [] as string[])
   .option("--concurrency <n>", "Parallel Gemini detail requests in pass 2 (default 1)")
@@ -418,7 +421,11 @@ program
         checkRoles(flags, flags.candidates !== undefined);
         const config = cliSettings();
         const loaded = await readAnalyzeRecipe(flags);
-        checkRoles(flags,flags.candidates !== undefined,loaded.recipe.engines);
+        const queries=flags.query ?? loaded.recipe.searchQueries;
+        const shoot=!meetingId && !flags.video && flags.library!==undefined && !!queries?.length;
+        checkRoles(shoot ? {...flags,query:queries} : flags,flags.candidates !== undefined,loaded.recipe.engines);
+        if (!shoot && !flags.source) throw new CommanderError(2,"commander.missingMandatoryOptionValue","A context source is required.");
+        if (!shoot && flags.maxShootMoments!==undefined) throw new UsageError("conflicting-options","The shoot limit requires a library search without a recording.");
         const proposer = flags.candidates ? "file" : flags.proposer ?? loaded.recipe.engines?.proposer;
         const grader = flags.grader ?? loaded.recipe.engines?.grader;
         const preference = routePreference(flags.route,config.defaultRoute(),flags,loaded.recipe.engines,!!flags.candidates);
@@ -428,6 +435,47 @@ program
         }
         const twelve = config.keyReport("twelvelabs");
         const decision = decideRoute(preference,{present:twelve.present,onPurpose:twelve.source === "command"});
+        const writePreview = (plan:ReturnType<typeof enginePlan>)=>writeDocument({
+          enginePlan:plan,routeReason:plan.reason ?? decision.basis,
+          keys:{gemini:{present:gemini.present,onPurpose:gemini.present && gemini.source==="command",source:gemini.source},
+            twelvelabs:{present:twelve.present,onPurpose:twelve.present && twelve.source==="command",source:twelve.source}},
+        });
+        if (shoot) {
+          if ((flags.source && flags.source!=="none") || flags.recordingUrl || flags.contextFile || flags.candidates ||
+              flags.remoteFile || isRanged(flags))
+            throw new UsageError("conflicting-options","Conflicting whole-shoot options.");
+          const {common}=await analyzeInputs(meetingId,{...flags,source:"none",dryRun:true},undefined,loaded,true);
+          const limit=flags.maxShootMoments===undefined ? common.maxIncidents : Number(flags.maxShootMoments);
+          if ((flags.maxShootMoments!==undefined && !/^[1-9]\d*$/.test(flags.maxShootMoments)) || !Number.isSafeInteger(limit))
+            throw new UsageError("invalid-max-moments","Invalid shoot moment limit.");
+          requireShootRoute(decision);
+          const twelveKey=flags.dryRun ? undefined : await config.providerKey("twelvelabs");
+          const wantGemini=grader==="gemini" || (!grader && gemini.present);
+          const apiKey=!flags.dryRun && wantGemini ? await config.providerKey() : undefined;
+          if (flags.dryRun) {
+            const plan=enginePlan({...common,routeDecision:decision,recipe:loaded.recipe.engines,file:false,search:true,available:gemini.present,
+              twelveAvailable:twelve.present,preview:true,model:common.model ?? DEFAULT_GEMINI_MODEL});
+            const scan=await readScratchReceipts();
+            if (!scan.readable) throw new CliError("CAPABILITY_MISSING",shootFailureMessage,{engine:"twelvelabs",phase:"prepare",sent:false,reason:"receipts-unreadable"});
+            writePreview(plan);
+            return;
+          }
+          const cancel=new AbortController();
+          const interrupt=()=>cancel.abort();
+          process.on("SIGINT" as never,interrupt);
+          try {
+            const result=await createDefaultAnalysisOrchestrator().analyzeShoot({...common,routeDecision:decision,library:common.library!,contextMode:"none",
+              maxShootMoments:limit,apiKey:apiKey ?? "",twelvelabsKey:twelveKey},{signal:cancel.signal,includeTokenUsage:true,
+              progress:{report(event) {if (event.message) process.stderr.write(event.message+"\n");}}});
+            if (flags.json) writeDocument(result);
+            else {
+              for (const row of result.results) process.stdout.write([row.recordingSha256,row.state,
+                row.state==="run" ? row.runId : row.state==="failed" ? row.receiptId : row.reason].join(" ")+"\n");
+              process.stdout.write(result.counts.hitRecordings+" hit recordings, "+result.counts.runs+" runs, "+result.counts.unmeasured+" unmeasured.\n");
+            }
+          } finally { process.off("SIGINT" as never,interrupt); }
+          return;
+        }
         if (!flags.dryRun && decision.includeSecond && twelve.source === "command" && (proposer === "twelvelabs" || grader === "twelvelabs" || (!proposer && twelve.present))) {
           await config.providerKey("twelvelabs");
         }
@@ -475,9 +523,7 @@ program
             if (hint) process.stderr.write(hint + "\n");
             if (plan.uploadMode === "multipart" && selection) checkGeminiUploadSize(plan,selection.bytes,MAX_RECORDING_BYTES);
           }
-          writeDocument({enginePlan:plan,routeReason:plan.reason ?? decision.basis,
-            keys:{gemini:{present:gemini.present,onPurpose:gemini.present && gemini.source === "command",source:gemini.source},
-              twelvelabs:{present:twelve.present,onPurpose:twelve.present && twelve.source === "command",source:twelve.source}}});
+          writePreview(plan);
           return;
         }
         if (!plan.planned) {
@@ -669,6 +715,34 @@ export async function buildAnalyzeOptions(
   apiKey: string | undefined,
   loadedRecipe?: Awaited<ReturnType<typeof readAnalyzeRecipe>>,
 ): Promise<AnalyzeOptions> {
+  const {common,videoOnly,contextProvider,granolaTransport}=await analyzeInputs(meetingId,flags,apiKey,loadedRecipe,false);
+  return videoOnly
+    ? {
+        ...common,
+        contextMode: "none",
+        video: flags.video!,
+      }
+    : {
+        ...common,
+        meetingId: meetingId!,
+        contextProvider: contextProvider!,
+        ...(flags.json && { interactiveProviderAuth: false }),
+        granolaTransport,
+        ...(flags.contextFile ? { contextFile: flags.contextFile } : {}),
+        ...(flags.video ? { video: flags.video } : {}),
+        ...(flags.recordingUrl ? { recordingUrl: flags.recordingUrl } : {}),
+        ...(flags.transcriptOffset
+          ? { transcriptOffsetSeconds: parseTranscriptOffset(flags.transcriptOffset) }
+          : {}),
+      };
+}
+
+async function analyzeInputs(
+  meetingId: string | undefined,
+  flags: AnalyzeCliFlags,
+  apiKey: string | undefined,
+  loadedRecipe: Awaited<ReturnType<typeof readAnalyzeRecipe>>|undefined, shoot:boolean,
+) {
   if (flags.snap !== undefined && flags.snap !== "speech") throw new UsageError("invalid-snap", "--snap must be speech.");
   const integer = (text?: string) => text === undefined ? undefined : /^\d+$/.test(text) && text.trim() === text ? Number(text) : NaN;
   const settings = snapSettings(integer(flags.snapGapMs), integer(flags.snapWindowMs));
@@ -712,7 +786,7 @@ export async function buildAnalyzeOptions(
   if (contextProvider !== "file" && flags.contextFile) {
     throw new UsageError("context-file-requires-file-source", "--context-file is only valid with --source file.");
   }
-  if (videoOnly && !flags.video) {
+  if (videoOnly && !flags.video && !shoot) {
     throw new UsageError("missing-video", "--video is required with --source none.");
   }
   if (videoOnly && flags.transcriptOffset) {
@@ -778,25 +852,7 @@ export async function buildAnalyzeOptions(
     derivedTranscript: flags.derivedTranscript !== false,
     ...(transcriptLanguage && { transcriptLanguage }),
   };
-  return videoOnly
-    ? {
-        ...common,
-        contextMode: "none",
-        video: flags.video!,
-      }
-    : {
-        ...common,
-        meetingId: meetingId!,
-        contextProvider: contextProvider!,
-        ...(flags.json && { interactiveProviderAuth: false }),
-        granolaTransport,
-        ...(flags.contextFile ? { contextFile: flags.contextFile } : {}),
-        ...(flags.video ? { video: flags.video } : {}),
-        ...(flags.recordingUrl ? { recordingUrl: flags.recordingUrl } : {}),
-        ...(flags.transcriptOffset
-          ? { transcriptOffsetSeconds: parseTranscriptOffset(flags.transcriptOffset) }
-          : {}),
-      };
+  return {common,videoOnly,contextProvider,granolaTransport};
 }
 
 const CLI_ANALYSIS_PROGRESS = {

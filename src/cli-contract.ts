@@ -1,3 +1,4 @@
+import { shootFailureMessage } from "./services/shoot-search.js";
 import { libraryLimitHint } from "./domain/engine-plan.js";
 import { preparationDetails, withMediaTransfer } from "./lib/media-transfer.js";
 import { maxRangeSeconds } from "./lib/range-policy.js";
@@ -37,6 +38,7 @@ export function writeFailure(caught: unknown, write = stdoutLine) {
   const preparation = preparationDetails();
   const details = error instanceof ContractError ? error.details : undefined;
   const document = failureDocument(code, preparation ? {...details, ...preparation} : details);
+  if (error instanceof ContractError && error.message===shootFailureMessage) document.error.message=shootFailureMessage;
   if (error instanceof MissingJobArgumentError || error instanceof FrameGridError) document.error.message = error.message;
   if (error instanceof ContractError && error.code === "PROVIDER_LIMIT" && error.details?.engine === "twelvelabs" && error.details.reason === "media-limit") {
     if ([libraryLimitHint,directUploadHint,soundOnlyHint,pictureLimitHint,durationLimitHint].includes(error.message)) document.error.message = error.message;
