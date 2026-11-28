@@ -22,9 +22,46 @@ export const soundOnlyHint = "Twelve Labs requires a picture. Use Gemini for a s
 export const libraryLimitHint = "Twelve Labs accepts direct uploads up to 200 MB. Library add sends a whole recording. A time range cannot reduce this upload.";
 export const directUploadHint = "Twelve Labs accepts direct uploads up to 200 MB. A shorter time range can bring the upload under the limit.";
 
+const planReason = z.union([engineReason,z.enum(["second-key-ambient","second-key-missing"])]);
+export type RouteMode = "one-engine" | "two-engines";
+
+function routeMode(value:unknown): RouteMode | undefined {
+  if (value === undefined || value === "one-engine" || value === "two-engines") return value;
+  throw new UsageError("invalid-route","Choose one-engine or two-engines.");
+}
+
+export function routePreference(flag:unknown, setting:unknown,
+  flags:Roles = {}, recipe:Roles = {}, file = false) {
+  const run = routeMode(flag);
+  const mode = run ?? routeMode(setting);
+  const namesSecond = (roles:Roles) => roles.grader === "twelvelabs" || (!file && roles.proposer === "twelvelabs");
+  const chosen = namesSecond({grader:flags.grader ?? recipe.grader,proposer:flags.proposer ?? recipe.proposer});
+  if (mode === "one-engine" && (namesSecond(flags) || namesSecond(recipe)) && (run || !namesSecond(flags))) {
+    throw new UsageError("route-conflict","One-engine routing conflicts with the selected Twelve Labs role.");
+  }
+  return {run,mode,chosen};
+}
+
+export function decideRoute({run,mode,chosen}:ReturnType<typeof routePreference>,key:{present:boolean; onPurpose:boolean}) {
+  const includeSecond = key.present && (chosen || (mode ? mode === "two-engines" : key.onPurpose));
+  const reason = mode === "two-engines" && !key.present ? "second-key-missing" as const
+    : !mode && !chosen && key.present && !key.onPurpose ? "second-key-ambient" as const : null;
+  const basis = reason ?? (chosen ? "chosen-role" : run ? "route-flag" : mode ? "route-setting"
+    : key.present ? "key-command" : "one-engine-default");
+  return {includeSecond,reason,basis,secondPresent:key.present};
+}
+
+export type RouteDecision = ReturnType<typeof decideRoute>;
+
+export function routeNotice(decision:RouteDecision) {
+  if (decision.reason === "second-key-missing") return "Twelve Labs key missing (second-key-missing). Using Gemini alone.";
+  if (decision.secondPresent && !decision.includeSecond) return "Twelve Labs key present but excluded from the default route"+
+    (decision.reason ? " ("+decision.reason+")" : "")+". Use --route two-engines to include it.";
+}
+
 export const enginePlanSchema = z.strictObject({
   disclosures:z.array(z.string()).optional(),
-  planned:route.nullable(),used:route.nullable(),expected:route.nullable(),reason:engineReason.nullable(),
+  planned:route.nullable(),used:route.nullable(),expected:route.nullable(),reason:planReason.nullable(),
   uploadMode:z.enum(["direct","multipart"]).optional(), graderToldClaim:z.boolean().optional(), receiptIds:z.array(z.string()).optional(),
   retention:z.strictObject({gemini:z.enum(["provider","run"]).nullable(),twelvelabs:z.enum(["run","keep"]).nullable()}),
 });
@@ -44,9 +81,9 @@ export function checkRoles(flags: Roles, file: boolean, recipe: Roles = {}) {
 }
 
 export function enginePlan(options: Roles & {file:boolean; recipe?:Roles; model:string; retention:"provider"|"run";
-  library?:string; search?:boolean; available:boolean; twelveAvailable?:boolean; preview:boolean; withholdGraderClaim?:boolean; preflight?:EngineReason}): EnginePlan {
+  library?:string; search?:boolean; available:boolean; twelveAvailable?:boolean; routeDecision?:RouteDecision; preview:boolean; withholdGraderClaim?:boolean; preflight?:EngineReason}): EnginePlan {
   checkRoles(options,options.file,options.recipe);
-  const keys = {gemini:options.available,twelvelabs:Boolean(options.twelveAvailable)};
+  const keys = {gemini:options.available,twelvelabs:options.routeDecision?.includeSecond ?? Boolean(options.twelveAvailable)};
   for (const name of [options.file ? undefined : options.proposer ?? options.recipe?.proposer,options.grader ?? options.recipe?.grader]) {
     if (name && !keys[name as EngineName]) throw new ContractError("KEY_MISSING","Set the selected engine key before analysis.",{engine:name});
   }
@@ -62,7 +99,7 @@ export function enginePlan(options: Roles & {file:boolean; recipe?:Roles; model:
   const anyChoice = options.grader ?? options.recipe?.grader ?? (!options.file ? options.proposer ?? options.recipe?.proposer : undefined);
   const planned = keys.gemini || keys.twelvelabs || anyChoice ? {proposer:select("proposer"),grader:select("grader")} : null;
   const uses = (engine:EngineName) => planned?.proposer.engine === engine || planned?.grader.engine === engine;
-  const plan:EnginePlan = {planned,expected:options.preview ? planned : null,used:options.preview ? null : planned,reason:null,
+  const plan:EnginePlan = {planned,expected:options.preview ? planned : null,used:options.preview ? null : planned,reason:options.routeDecision?.reason ?? null,
     retention:{gemini:uses("gemini") ? options.retention : null,twelvelabs:uses("twelvelabs") ? options.library ? "keep" : "run" : null},
     graderToldClaim:!options.withholdGraderClaim};
   if (options.preflight && defaultDualRoute(plan)) fallbackPlan(plan,options.preflight);
@@ -159,7 +196,7 @@ export function checkDirectUpload(plan: EnginePlan, bytes: number | undefined, a
   });
 }
 
-export function fallbackMessage(reason: EngineReason) {
+export function fallbackMessage(reason: NonNullable<EnginePlan["reason"]>) {
   return `Twelve Labs could not propose (${reason}). Using Gemini to propose and grade.`;
 }
 export function disclosure(plan: EnginePlan, segments?: import("./segment-definitions.js").SegmentDefinitions, expiries:readonly string[]=[], tighten=false): string[] {

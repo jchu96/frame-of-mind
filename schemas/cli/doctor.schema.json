@@ -77,6 +77,7 @@
         "type": "object", "required": ["present"],
         "properties": {
           "present": {"type": "boolean"},
+          "onPurpose": {"type": "boolean", "description": "A key command was selected for this engine."},
           "source": {"enum": ["environment", "command", "dotenv", "none", "unknown"]},
           "path": {"type": "string"},
           "state": {"enum": ["unavailable", "unverified", "verified"]},
@@ -85,6 +86,10 @@
         }
       },
       "keys": {"type":"object","required":["gemini","twelvelabs"],"properties":{"gemini":{"$ref":"#/else/properties/key"},"twelvelabs":{"$ref":"#/else/properties/key"}}},
+      "routeHint": {"type":"string","description":"How to include an available second key, or why the requested second engine is unavailable."},
+      "routes": {"type":"object","required":["default","two-engines","one-engine"],
+        "additionalProperties":{"type":"object","required":["proposer","grader","reason"],
+          "properties":{"proposer":{"enum":[null,"gemini","twelvelabs"]},"grader":{"enum":[null,"gemini","twelvelabs"]},"reason":{"type":"string"}}}},
       "catalog":{"type":"object","required":["path","lastKnown","kept","pending","unconfirmed"],"properties":{"path":{"type":["string","null"]},"lastKnown":{"const":true},"kept":{"type":["integer","null"]},"pending":{"type":["integer","null"]},"unconfirmed":{"type":["integer","null"]}}},
       "enginePlan":{"type":"object","required":["planned","expected","used","reason","retention","graderToldClaim"],"properties":{"used":{"type":"null"},"graderToldClaim":{"type":"boolean"}}},
       "largeRecordingMode": {"enum":["multipart","forbidden"]},

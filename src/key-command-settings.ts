@@ -22,7 +22,7 @@ function unavailable(fix: string): CommandSetting { return {kind: "unavailable",
 function missing(error: unknown) { return (error as NodeJS.ErrnoException)?.code === "ENOENT"; }
 function quoted(path: string) { return "'" + path.replaceAll("'", "'\\''").replace(/[\r\n]/g, "?") + "'"; }
 
-function fileSetting(home: string, path: string, uid: number, engine: KeyEngine): unknown {
+function accountSettings(home: string, path: string, uid: number): {defaultRoute?:unknown; commands:Partial<Record<KeyEngine,unknown>>} | undefined {
   const tool = dirname(path);
   let parent = home;
   for (const component of relative(home, tool).split(sep)) {
@@ -48,19 +48,26 @@ function fileSetting(home: string, path: string, uid: number, engine: KeyEngine)
     const data = JSON.parse(raw);
     if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error();
     const keys = Object.keys(data);
-    if (keys.length === 0) return;
-    if (keys.length !== 1) throw new Error();
-    // Count object members outside strings so JSON.parse cannot silently pick
-    // the last spelling of a duplicated key (including an escaped spelling).
-    const members = raw.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length - 1;
-    if (keys[0] === "keyCommand" && members === 1)
-      return engine === "gemini" ? data.keyCommand : undefined;
+    if (keys.some(key => !["keyCommand","keyCommands","defaultRoute"].includes(key))) throw new Error();
+    if ("keyCommand" in data && "keyCommands" in data) throw new Error();
     const map = data.keyCommands;
-    if (keys[0] !== "keyCommands" || !map || typeof map !== "object" || Array.isArray(map)) throw new Error();
-    const engines = Object.keys(map);
-    if (members !== engines.length + 1 || engines.some(name => !Object.hasOwn(selectors,name))) throw new Error();
-    return map[engine];
+    if ("keyCommands" in data && (!map || typeof map !== "object" || Array.isArray(map))) throw new Error();
+    const engines = Object.keys(map ?? {});
+    if (engines.some(name => !Object.hasOwn(selectors,name))) throw new Error();
+    // JSON.parse collapses duplicate properties. Count members outside strings.
+    const members = (json:string) => json.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length - 1;
+    if (members(raw) !== members(JSON.stringify(data))) throw new Error();
+    return {defaultRoute:data.defaultRoute, commands:map ?? {gemini:data.keyCommand}};
   } finally { closeSync(fd); }
+}
+
+/** Read route policy only from the verified account location of a clean launch. */
+export function accountDefaultRoute(launch:CliLaunch, platform:NodeJS.Platform): unknown {
+  const home = launch.accountHome;
+  const path = userSettingsPath(home,platform);
+  if (launch.mode !== "clean" || !home || !path) return;
+  try { return accountSettings(home,path,process.geteuid!())?.defaultRoute; }
+  catch { return undefined; } // Untrusted settings cannot grant a recipient.
 }
 
 export function launchCommandOverride(launch: CliLaunch, platform: NodeJS.Platform, engine: KeyEngine = "gemini") {
@@ -86,7 +93,7 @@ export function commandSetting(launch: CliLaunch, platform: NodeJS.Platform, ove
     const path = userSettingsPath(home, platform);
     if (!home || !path) return blocked;
     try {
-      return fileSetting(home, path, process.geteuid!(), engine) === undefined ? {kind: "absent"} : blocked;
+      return accountSettings(home, path, process.geteuid!())?.commands[engine] === undefined ? {kind: "absent"} : blocked;
     } catch { return blocked; }
   }
   const home = launch.accountHome;
@@ -98,7 +105,7 @@ export function commandSetting(launch: CliLaunch, platform: NodeJS.Platform, ove
   const repair = override.kind === "absent" ? "Check the keyCommand setting in " + quoted(path) + "." : "Correct " + selector + ".";
   try {
     const uid = process.geteuid!();
-    const argv = override.kind === "absent" ? fileSetting(home, path, uid, engine) : override.argv;
+    const argv = override.kind === "absent" ? accountSettings(home, path, uid)?.commands[engine] : override.argv;
     if (argv === undefined) return {kind: "absent"};
     if (!Array.isArray(argv) || !argv.length || !argv.every(arg => typeof arg === "string" && !arg.includes("\0")) || !isAbsolute(argv[0])) {
       return unavailable(repair);

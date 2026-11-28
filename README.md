@@ -344,7 +344,7 @@ A build made this way prints its version with `+source`, for example `0.6.9+sour
 which do not change when you pull: run `bun run build:cli` again after every pull, or the command keeps
 running the old code under the new number. A release file prints the plain version.
 
-For ordinary analysis, `TWELVELABS_API_KEY` enables Twelve Labs. With both keys, Twelve Labs proposes and Gemini grades. Use `--proposer` and `--grader` to choose either engine. `--dry-run` previews recipients and retention for the selected recording. Above 200 MB, Twelve Labs receives the recording in pieces at a storage host named on the run’s opening lines. An unsafe host or non-HTTPS address stops the upload with `storage-host-refused`. An interruption can leave pieces there after expiry. Doctor and both library listings count pending multipart receipts. The same transfer and forbid setting apply to `library add`. Use `--forbid-twelvelabs-multipart` to forbid this transfer or select a shorter range with `--from` and `--to`. Doctor reports the Twelve Labs receipt folder and whether it can be read safely. Unreadable receipts switch the default route to Gemini.
+For ordinary analysis, `TWELVELABS_API_KEY` makes Twelve Labs available to a chosen route. To use it by default, select its key command or set `"defaultRoute": "two-engines"` in private account settings. For one run, use `--route two-engines`. With both engines selected, Twelve Labs proposes and Gemini grades. Use `--proposer` and `--grader` to choose either engine. `--dry-run` previews recipients and retention for the selected recording. When the route selects Twelve Labs and the recording exceeds 200 MB, it receives the recording in pieces at a storage host named on the run’s opening lines. An unsafe host or non-HTTPS address stops the upload with `storage-host-refused`. An interruption can leave pieces there after expiry. Doctor and both library listings count pending multipart receipts. The same transfer and forbid setting apply to `library add`. Use `--forbid-twelvelabs-multipart` to forbid this transfer or select a shorter range with `--from` and `--to`. Doctor reports the Twelve Labs receipt folder and whether it can be read safely. Unreadable receipts switch the default route to Gemini.
 
 Each engine has the same key lookup order. Set `keyCommands.gemini` and `keyCommands.twelvelabs` in private account settings. An inherited `FRAME_OF_MIND_TWELVELABS_KEY_COMMAND='[]'` skips the Twelve Labs reader. [Credential setup](docs/CREDENTIALS.md)
 
@@ -356,7 +356,7 @@ On a clean launch, ordinary CLI commands select the first available provider key
 | 2 | Key command | Use the launch environment’s `FRAME_OF_MIND_KEY_COMMAND` JSON string array, or the account’s `keyCommand` setting when the variable is absent. |
 | 3 | The working folder’s `.env` | Read the literal assignment when both higher sources are absent. |
 
-Set `FRAME_OF_MIND_KEY_COMMAND='[]'` to skip the key command and its settings file for one launch. `doctor` reports that the variable switched it off.
+Set `FRAME_OF_MIND_KEY_COMMAND='[]'` to skip Gemini key-command lookup for one launch. `doctor` reports that the variable switched it off.
 
 An empty or invalid assignment stops the lookup. A failed command ends the run without falling back to the folder key. Run `frameofmind doctor` to see the source without displaying the key. Jobs use only the `GEMINI_API_KEY` in the launch environment.
 

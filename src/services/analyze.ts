@@ -2,7 +2,7 @@ import { analyzeShoot, type ShootOptions, type ShootSource } from "./shoot-searc
 import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
 import { knownIndexExpiries, readScratchReceipts, ScratchReceipts, type ReadableReceipts } from "../adapters/twelvelabs-receipts.js";
 import type { EngineCall } from "../domain/engine-receipts.js";
-import { defaultDualRoute, engineReason, fallbackPlan, geminiRetry, PEGASUS_MODEL, multipartDisclosure, checkDirectUpload, checkGeminiUploadSize, checkReceiptAccess, checkRoles, disclosure, enginePlan, fallbackMessage, usesTwelveLabs, type EngineItems } from "../domain/engine-plan.js";
+import { defaultDualRoute, engineReason, fallbackPlan, geminiRetry, PEGASUS_MODEL, multipartDisclosure, checkDirectUpload, checkGeminiUploadSize, checkReceiptAccess, checkRoles, disclosure, enginePlan, fallbackMessage, usesTwelveLabs, type EngineItems, type RouteDecision, routeNotice } from "../domain/engine-plan.js";
 import { mediaRequestStarted, preparationDetails, uploadMedia, withMediaTransfer } from "../lib/media-transfer.js";
 import { recordingIdentity, readCandidates, type Candidate, type CandidatesDocument } from "../domain/candidates.js";
 import { loadCandidatesFile } from "../adapters/candidates-file.js";
@@ -128,6 +128,7 @@ const TRANSCRIPTION_WINDOW_RETRY_MS = 20_000;
 
 interface AnalyzeOptionsBase extends RangeRequest {
   twelvelabsKey?: string;
+  routeDecision?: RouteDecision;
   forbidTwelvelabsMultipart?: boolean;
   retryArgv?: string[];
   library?:string;
@@ -459,7 +460,9 @@ export class AnalysisOrchestrator {
       if (message) await tellRoute(message);
     }
     if (!options.video) checkDirectUpload(plan, undefined, retryArgv);
-    if (plan.reason) await tellRoute(fallbackMessage(plan.reason));
+    const notice = options.routeDecision && routeNotice(options.routeDecision);
+    if (notice && !execution.routeDisclosed) await tellRoute(notice);
+    if (plan.reason && plan.reason !== options.routeDecision?.reason) await tellRoute(fallbackMessage(plan.reason));
     const settings = options.snapSettings && snapSettings(options.snapSettings.gapMs, options.snapSettings.windowMs);
     const requestedLanguage = resolveTranscriptLanguage(options.transcriptLanguage, options.derivedTranscript);
     const ranged = isRanged(options);

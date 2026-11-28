@@ -23,6 +23,9 @@ const row = (site: string, reason: string, args: string[], plainExit = 2): Row =
 const rows: Row[] = [
   {...row("cli-main","conflicting-options",["analyze","--library","rushes","--query","opening","--proposer","gemini"]),alsoRaisedIn:"services/shoot-search"},
   {...row("cli-main","invalid-max-moments",["analyze","--library","rushes","--query","opening","--max-shoot-moments","private-example"]),alsoRaisedIn:"services/shoot-search"},
+  row("domain/engine-plan", "invalid-route", [...analyze, "--route", "private-example"]),
+  row("domain/engine-plan", "route-conflict", [...analyze, "--route", "one-engine", "--grader", "twelvelabs"]),
+  row("services/shoot-search","route-conflict",["analyze","--library","rushes","--query","opening","--route","one-engine"]),
   row("cli-main", "invalid-library", [...analyze, "--library", "/bad"]),
   row("cli-main", "invalid-search-evidence", [...analyze, "--search-evidence", "bad"]),
   row("domain/engine-plan", "conflicting-options", [...analyze, "--proposer", "gemini", "--candidates", "picks.json"]),

@@ -9,7 +9,7 @@ import { LibrarySearch, searchLibrary, type IndexedSearchSource } from "../adapt
 import { checkedTwelveRequest, twelveTransport } from "../adapters/twelvelabs.js";
 import type { CandidatesDocument } from "../domain/candidates.js";
 import { ContractError, UsageError } from "../domain/contract-error.js";
-import { enginePlan, engineReason, type EnginePlan } from "../domain/engine-plan.js";
+import { enginePlan, engineReason, type EnginePlan, type RouteDecision } from "../domain/engine-plan.js";
 import type { CopyReceipt } from "../domain/engine-receipts.js";
 import { sha256File } from "../lib/files.js";
 import type { AnalyzeExecutionOptions, AnalyzeResult, VideoOnlyAnalyzeOptions } from "./analyze.js";
@@ -31,6 +31,16 @@ type Dependencies={
   grade:(options:VideoOnlyAnalyzeOptions,source:ShootSource)=>Promise<AnalyzeResult>;
 };
 export const shootFailureMessage="Library search could not finish. Each file can be analysed on its own with analyze --video FILE.";
+
+export function requireShootRoute(decision:RouteDecision) {
+  if (decision.includeSecond) return;
+  const details={engine:"twelvelabs",phase:"prepare",sent:false};
+  if (!decision.reason && (decision.basis==="route-flag" || decision.basis==="route-setting")) {
+    throw new UsageError("route-conflict","The selected route excludes the library search engine.",details);
+  }
+  throw new ContractError(decision.secondPresent ? "CAPABILITY_MISSING" : "KEY_MISSING",shootFailureMessage,
+    {...details,...(decision.reason && {reason:decision.reason})});
+}
 
 async function withSnapshot(localPath:string|undefined, hash:string, execution:AnalyzeExecutionOptions,
   grade:(video:string)=>Promise<AnalyzeResult>):Promise<AnalyzeResult|"file-missing"|"fingerprint-mismatch"> {
@@ -62,6 +72,7 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
     throw new UsageError("conflicting-options","Conflicting whole-shoot options.");
   }
   if (!Number.isSafeInteger(limit) || limit<=0) throw new UsageError("invalid-max-moments","Invalid shoot moment limit.");
+  if (options.routeDecision) requireShootRoute(options.routeDecision);
   const key=options.twelvelabsKey;
   if (!key) throw new ContractError("KEY_MISSING",shootFailureMessage,{engine:"twelvelabs",phase:"prepare",sent:false});
   const plan=enginePlan({...options,recipe:options.recipe.engines,file:false,model:deps.model,search:true,preview:false,

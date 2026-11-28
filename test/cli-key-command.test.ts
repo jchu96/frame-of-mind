@@ -118,7 +118,7 @@ describe.skipIf(process.platform === "win32")("CLI key command", () => {
       const report = run(["doctor","--json"], {FRAME_OF_MIND_KEY_COMMAND:"[]",FRAME_OF_MIND_TWELVELABS_KEY_COMMAND:"[]"}, runtime);
       const data = JSON.parse(report.out);
       expect(data.keys?.twelvelabs).toMatchObject({commandDisabledByEnvironment:true});
-      expect(data.key).toEqual(data.keys.gemini);
+      expect(data.keys.gemini).toEqual({...data.key,onPurpose:false});
       expect(report.out + report.err).not.toContain("synthetic-argv-marker");
       expect(existsSync(marker)).toBe(false);
     }
@@ -135,13 +135,14 @@ describe.skipIf(process.platform === "win32")("CLI key command", () => {
     writeFileSync(settings, JSON.stringify({keyCommand: [fixtureRuntime, reader]}), {mode: 0o600});
   }
 
-  it("skips the account file and reports a missing key for an empty selector", () => {
+  it("skips account key lookup for an empty selector while doctor reads route policy", () => {
     configureReader();
     writeFileSync(join(cwd, ".env"), "");
     expect(run([...calibrate, "--json"], disabled)).toEqual(missing);
+    expect(existsSync(join(root, "unexpected-open"))).toBe(false);
     expect(JSON.parse(run(["doctor", "--json"], disabled).out).key.source).toBe("none");
     expect(existsSync(marker)).toBe(false);
-    expect(existsSync(join(root, "unexpected-open"))).toBe(false);
+    expect(existsSync(join(root, "unexpected-open"))).toBe(true);
     expect(JSON.parse(run([...calibrate, "--json"]).out).error.code).toBe("USAGE");
     expect(readFileSync(marker, "utf8")).toBe("start\n");
   });
@@ -159,7 +160,8 @@ describe.skipIf(process.platform === "win32")("CLI key command", () => {
     expect(JSON.parse(result.out).error.code).toBe("PROVIDER_REFUSED");
     expect(readFileSync(join(cwd, "consumer-result"), "utf8")).toBe("accepted");
     expect(existsSync(marker)).toBe(false);
-    expect(existsSync(join(root, "unexpected-open"))).toBe(false);
+    // Route policy is independent of key selectors. The account reader stayed idle.
+    expect(existsSync(join(root, "unexpected-open"))).toBe(true);
   });
 
   describe.each(["node-bare", "bun-bare"])("empty selector under %s", runtime => {
@@ -188,7 +190,8 @@ describe.skipIf(process.platform === "win32")("CLI key command", () => {
       expect(key).toMatchObject({commandDisabledByEnvironment: true, present,
         source: present ? (runtime === "node" ? "environment" : "unknown") : "none"});
       expect([text.exit, json.exit]).toEqual(present ? [0, 0] : [1, 1]);
-      expect(existsSync(join(root, "unexpected-open"))).toBe(false);
+      // Clean doctor reads the account route even when both selectors disable key readers.
+      expect(existsSync(join(root, "unexpected-open"))).toBe(runtime === "node");
       const control = {GEMINI_API_KEY: "synthetic"};
       expect(run(["doctor"], control, runtime).out).not.toContain(line);
       expect(validateCliDocument("doctor", run(["doctor", "--json"], control, runtime).out).key)
@@ -259,6 +262,7 @@ describe.skipIf(process.platform === "win32")("CLI key command", () => {
       assetId:"c".repeat(24),uploadId:"d".repeat(24),expiresAt:past,createdAt:past,checkedAt:past,deletedAt:null,
       state:"pending",reason:"multipart-unfinished"};
     writeFileSync(file, readable ? JSON.stringify({receipt,pid:null,host:"fixture"}) : "private-receipt-fixture",{mode:0o600});
+    writeFileSync(settings, JSON.stringify({defaultRoute:"two-engines"}), {mode:0o600});
     const env = {GEMINI_API_KEY:"private-gemini-fixture",TWELVELABS_API_KEY:"private-twelve-fixture"};
     try {
       const json = run(["doctor","--json"],env);
