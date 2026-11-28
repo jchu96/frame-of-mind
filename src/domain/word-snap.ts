@@ -26,8 +26,7 @@ function soundEvidence(result: SnapResult, wordState: "absent" | "ineligible"): 
 /** soundMs is the selected envelope bin on the original file, before formatting or frame projection. */
 export function compareWord(result: SnapResult, edge: Edge, soundMs: number | undefined, context?: WordContext): SnapResult {
   const chain = context?.owner?.chain ?? [];
-  const word = chain.findLast(p => p.edge === edge && p.basis === "word" &&
-    p.by.engine === (edge === "start" ? "twelvelabs" : "editor"));
+  const word = chain.findLast(p => p.edge === edge && p.basis === "word");
   const unused = (): SnapResult => ({ ...result, evidence: soundEvidence(result,
     chain.some(p => p.edge === edge && p.basis === "word") ? "ineligible" : "absent") });
   if (!word || !context || context.width === undefined) return unused();
