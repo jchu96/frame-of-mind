@@ -369,7 +369,7 @@ it("falls back before contact and publishes the unreadable receipt reason in bot
   vi.spyOn(service,"analyzeMeeting").mockImplementation((options,execution)=>new AnalysisOrchestrator(f.deps).analyze(options,execution));
   try {
     await program.parseAsync(["analyze","--json","--source","none","--video",f.video,"--recipe-file",recipe,
-      "--output",join(f.root,"cli"),"--no-calibrate","--no-derived-transcript","--no-screenshots"],{from:"user"});
+      "--route","two-engines","--output",join(f.root,"cli"),"--no-calibrate","--no-derived-transcript","--no-screenshots"],{from:"user"});
     await unchanged();
     expect(f.account.requests).toEqual([]);
     const reply = validateCliDocument("analyze",stdout.mock.calls.map(([chunk])=>chunk).join(""));
@@ -709,6 +709,9 @@ async function routeCli(f: Awaited<ReturnType<typeof fixture>>, source: "ambient
     indexInstruction:"Index fixture.",interrogationInstruction:"Grade fixture.",engines}));
   vi.spyOn(await import("../src/services/analyze.js"),"analyzeMeeting")
     .mockImplementation((options,execution)=>new AnalysisOrchestrator(f.deps).analyze(options,execution));
+  const receipts = await import("../src/adapters/twelvelabs-receipts.js");
+  const readReceipts = receipts.readScratchReceipts;
+  vi.spyOn(receipts,"readScratchReceipts").mockImplementation((path,create,all)=>readReceipts(path ?? f.deps.receiptDirectory,create,all));
   const out = vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
   vi.spyOn(process.stderr,"write").mockImplementation(chunk=>{f.events.push(String(chunk)); return true;});
   const invoke = async (args:string[]) => {
@@ -727,7 +730,7 @@ async function routeCli(f: Awaited<ReturnType<typeof fixture>>, source: "ambient
 
 it.each([false,true])("ambient-key-no-second-recipient pending=%s",async pending=>{
   const f = await fixture();
-  const asset = pending ? JSON.parse(await readFile(await pendingAsset(f),"utf8")).assetId : undefined;
+  const asset = pending ? JSON.parse(await readFile(await pendingAsset(f),"utf8")).receipt.assetId : undefined;
   f.account.requests.length = f.events.length = 0;
   try {
     const cli = await routeCli(f,"ambient");
@@ -782,5 +785,27 @@ it.each(["ambient","command"] as const)("route-provenance-no-key %s",async sourc
       expect(output).not.toMatch(/synthetic-(?:twelve|gemini)|stdout\.write\('/);
     }
     expect(JSON.parse(json).keys.twelvelabs.onPurpose).toBe(source==="command");
+  } finally {vi.restoreAllMocks();}
+});
+
+it.each([
+  {setting:"one-engine",args:[],refused:true},
+  {setting:"one-engine",args:["--route","two-engines"],refused:false},
+  {setting:"one-engine",args:["--grader","twelvelabs"],refused:false},
+  {setting:"one-engine",args:["--proposer","twelvelabs"],refused:false},
+  {setting:"two-engines",args:["--route","one-engine"],refused:true},
+])("recipe names Twelve Labs under $setting with $args",async ({setting,args,refused})=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient",setting,{proposer:"twelvelabs"});
+    const run = cli.analyze(...args);
+    if (refused) {
+      await expect(run).rejects.toMatchObject({code:"USAGE",details:{reason:"route-conflict"}});
+      expect(f.account.requests).toEqual([]);
+    } else {
+      const {reply} = await run;
+      expect(reply.enginePlan.used.proposer.engine).toBe("twelvelabs");
+      expect(f.account.requests.some(r=>r.method==="POST" && r.path==="/assets")).toBe(true);
+    }
   } finally {vi.restoreAllMocks();}
 });

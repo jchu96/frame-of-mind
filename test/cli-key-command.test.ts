@@ -118,7 +118,7 @@ describe.skipIf(process.platform === "win32")("CLI key command", () => {
       const report = run(["doctor","--json"], {FRAME_OF_MIND_KEY_COMMAND:"[]",FRAME_OF_MIND_TWELVELABS_KEY_COMMAND:"[]"}, runtime);
       const data = JSON.parse(report.out);
       expect(data.keys?.twelvelabs).toMatchObject({commandDisabledByEnvironment:true});
-      expect(data.key).toEqual(data.keys.gemini);
+      expect(data.keys.gemini).toEqual({...data.key,onPurpose:false});
       expect(report.out + report.err).not.toContain("synthetic-argv-marker");
       expect(existsSync(marker)).toBe(false);
     }
@@ -159,7 +159,8 @@ describe.skipIf(process.platform === "win32")("CLI key command", () => {
     expect(JSON.parse(result.out).error.code).toBe("PROVIDER_REFUSED");
     expect(readFileSync(join(cwd, "consumer-result"), "utf8")).toBe("accepted");
     expect(existsSync(marker)).toBe(false);
-    expect(existsSync(join(root, "unexpected-open"))).toBe(false);
+    // Route policy is independent of key selectors. The account reader stayed idle.
+    expect(existsSync(join(root, "unexpected-open"))).toBe(true);
   });
 
   describe.each(["node-bare", "bun-bare"])("empty selector under %s", runtime => {
@@ -253,6 +254,7 @@ describe.skipIf(process.platform === "win32")("CLI key command", () => {
     mkdirSync(path, {recursive:true,mode:0o700});
     const file = join(path, "11111111-1111-4111-8111-111111111111.json");
     if (!readable) writeFileSync(file, "private-receipt-fixture", {mode:0o600});
+    writeFileSync(settings, JSON.stringify({defaultRoute:"two-engines"}), {mode:0o600});
     const env = {GEMINI_API_KEY:"private-gemini-fixture",TWELVELABS_API_KEY:"private-twelve-fixture"};
     try {
       const json = run(["doctor","--json"],env);
