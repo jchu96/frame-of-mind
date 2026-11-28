@@ -75,7 +75,7 @@ export async function readScratchReceipts(directory?:string, create=false, inclu
   }
 }
 
-function accountScope(key:string) {
+export function accountScope(key:string) {
   return createHash("sha256").update("twelvelabs account\0").update(key).digest("hex");
 }
 

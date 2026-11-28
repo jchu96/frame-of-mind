@@ -21,6 +21,8 @@ function jobWith(flag: string, value: string) {
 type Row = { site: string; alsoRaisedIn?: string; plainReason?: string; reason: string; args: string[]; plainExit?: number; jsonArgs?: string[]; timing?: boolean };
 const row = (site: string, reason: string, args: string[], plainExit = 2): Row => ({site, reason, args, plainExit});
 const rows: Row[] = [
+  {...row("cli-main","conflicting-options",["analyze","--library","rushes","--query","opening","--proposer","gemini"]),alsoRaisedIn:"services/shoot-search"},
+  {...row("cli-main","invalid-max-moments",["analyze","--library","rushes","--query","opening","--max-shoot-moments","private-example"]),alsoRaisedIn:"services/shoot-search"},
   row("cli-main", "invalid-library", [...analyze, "--library", "/bad"]),
   row("cli-main", "invalid-search-evidence", [...analyze, "--search-evidence", "bad"]),
   row("domain/engine-plan", "conflicting-options", [...analyze, "--proposer", "gemini", "--candidates", "picks.json"]),

@@ -45,6 +45,33 @@ export function twelveTransport(key:string) {
 }
 type Transport = ReturnType<typeof twelveTransport>;
 
+export async function checkedTwelveRequest(request:Transport, sleep:(ms:number)=>Promise<void>, signal:AbortSignal|undefined, phase:Phase,path:string,init:RequestInit = {}, refuseCreation?: ()=>Promise<void>, retries = 0, allowMissing = false):Promise<Response> {
+  let response:Response;
+  try { response = await request(path,{...init, signal}); }
+  catch (e) {
+    signal?.throwIfAborted();
+    throw fault(phase,(e as Error)?.name === "TimeoutError" ? "request-timeout" : "network");
+  }
+  if (allowMissing && response.status===404) return response;
+  if (!response.ok) {
+    const code = await response.json().then(d=>d.code ?? d.error?.code).catch(()=>undefined);
+    if (!refuseCreation && (init.method!=="POST" || path==="/search") && response.status === 429 && retries < 2) {
+      await sleep(1000 * (retries+1));
+      return checkedTwelveRequest(request,sleep,signal,phase,path,init,undefined,retries+1,allowMissing);
+    }
+    // A definite refusal did not create a resource. A transport failure or
+    // malformed success leaves its intent unconfirmed, never replayable.
+    if (refuseCreation && [400,401,402,403,404,413,422,429].includes(response.status)) await refuseCreation();
+    const reason = response.status === 401 || response.status === 403 ? "key-refused" :
+      ["usage_limit_exceeded","workload_allowance_exhausted","asset_storage_limit_exceeded","insufficient_quota"].includes(code) || response.status === 402 ? "quota" :
+      response.status === 429 ? "rate-limit" : response.status === 408 || response.status === 504 ? "request-timeout" :
+      response.status === 413 || ["video_duration_too_long","video_duration_too_short","video_filesize_too_large","media_filesize_too_large"].includes(code) ? "media-limit" :
+      response.status >= 500 ? "network" : "invalid-reply";
+    throw fault(phase,reason);
+  }
+  return response;
+}
+
 function definitions(recipe:AnalysisRecipe, shape:"flat"|"lines", focus?:string):SegmentDefinitions {
   const instruction = [recipe.indexInstruction,focus].filter(Boolean).join("\n");
   if (recipe.twelveLabsSegments) return recipe.twelveLabsSegments.map(def=>({...def,description:instruction+"\n"+def.description}));
@@ -130,30 +157,8 @@ export class TwelveLabs implements RecordingEngine {
     this.indexWait = {limitSeconds:limit ?? Math.ceil(900+(recording.duration ?? 0)/2),elapsedMs:0};
   }
   private async raw(phase:Phase,path:string,init:RequestInit = {}, creation?:CopyReceipt, retries = 0, allowMissing = false):Promise<Response> {
-    let response:Response;
-    try { response = await this.request(path,{...init, signal:this.signal}); }
-    catch (e) {
-      this.signal?.throwIfAborted();
-      throw fault(phase,(e as Error)?.name === "TimeoutError" ? "request-timeout" : "network");
-    }
-    if (allowMissing && response.status===404) return response;
-    if (!response.ok) {
-      const code = await response.json().then(d=>d.code ?? d.error?.code).catch(()=>undefined);
-      if (!creation && (init.method!=="POST" || path==="/search") && response.status === 429 && retries < 2) {
-        await this.sleep(1000 * (retries+1));
-        return this.raw(phase,path,init,undefined,retries+1,allowMissing);
-      }
-      // A definite refusal did not create a resource. A transport failure or
-      // malformed success leaves its intent unconfirmed, never replayable.
-      if (creation && [400,401,402,403,404,413,422,429].includes(response.status)) await this.receipts.refused(creation);
-      const reason = response.status === 401 || response.status === 403 ? "key-refused" :
-        ["usage_limit_exceeded","workload_allowance_exhausted","asset_storage_limit_exceeded","insufficient_quota"].includes(code) || response.status === 402 ? "quota" :
-        response.status === 429 ? "rate-limit" : response.status === 408 || response.status === 504 ? "request-timeout" :
-        response.status === 413 || ["video_duration_too_long","video_duration_too_short","video_filesize_too_large","media_filesize_too_large"].includes(code) ? "media-limit" :
-        response.status >= 500 ? "network" : "invalid-reply";
-      throw fault(phase,reason);
-    }
-    return response;
+    return checkedTwelveRequest(this.request,this.sleep,this.signal,phase,path,init,
+      creation ? ()=>this.receipts.refused(creation) : undefined,retries,allowMissing);
   }
   private async json(phase:Phase,path:string,init:RequestInit={},creation?:CopyReceipt) {
     const response = await this.raw(phase,path,init,creation);
@@ -216,6 +221,11 @@ export class TwelveLabs implements RecordingEngine {
     this.recordUpload();
     await this.ready("/assets/"+id,"index",id,receipt.operationId);
     return id;
+  }
+  borrow(entry:CopyReceipt,search:LibrarySearch) {
+    this.kept=Promise.resolve({...entry,owned:false});
+    this.receipts.copies.push({...entry,owned:false});
+    this.searchAdapter=search;
   }
   searchAdapter?:LibrarySearch;
   get search() { return this.searchAdapter?.receipt; }

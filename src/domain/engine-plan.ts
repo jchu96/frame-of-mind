@@ -21,6 +21,7 @@ export const libraryLimitHint = "Twelve Labs accepts direct uploads up to 200 MB
 export const directUploadHint = "Twelve Labs accepts direct uploads up to 200 MB. A shorter time range can bring the upload under the limit.";
 
 export const enginePlanSchema = z.strictObject({
+  disclosures:z.array(z.string()).optional(),
   planned:route.nullable(),used:route.nullable(),expected:route.nullable(),reason:engineReason.nullable(),
   graderToldClaim:z.boolean().optional(), receiptIds:z.array(z.string()).optional(),
   retention:z.strictObject({gemini:z.enum(["provider","run"]).nullable(),twelvelabs:z.enum(["run","keep"]).nullable()}),
