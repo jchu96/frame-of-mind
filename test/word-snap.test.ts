@@ -1,6 +1,6 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Candidate } from "../src/domain/candidates.js";
-import { proposalEdges } from "../src/domain/proposal-edges.js";
+import { measurementSearch, proposalEdges } from "../src/domain/proposal-edges.js";
 import { RangeClock } from "../src/domain/range-clock.js";
 import { decimalMs, proposeRecords, snapSettings, summarizeSnaps, type Boundaries, type Edge, type SnapResult } from "../src/domain/snap.js";
 import { compareWord } from "../src/domain/word-snap.js";
@@ -23,6 +23,65 @@ function context(owner: Candidate, width = 400) {
   return { owner, clock, claims: proposalEdges(owner, clock), width };
 }
 const miss: SnapResult = { status: "no-boundary", alternativesMs: [] };
+
+function guidedSearch(edge: Edge, chain: Pass[], points: number[], noisy = false, acousticRadius: 50 | 200 = 50) {
+  const owner = row(chain, 1000 * 48, 6000 * 48);
+  owner.precisionMs[edge] = 100;
+  const first = proposalEdges(owner, clock, "sound-search");
+  const claims = proposalEdges(owner, clock);
+  const windows = [{start:measurementSearch(first, "start", clock, 1500), end:measurementSearch(first, "end", clock, 1500)}];
+  const edges: Boundaries = {start:[], end:[], precisionMs:acousticRadius};
+  edges[edge] = points.map(ms => ({
+    ms, oppositeMs: ms + (edge === "start" ? 400 : -400), gapMs:500, gapLowerBound:false,
+    sound:{noisy, floorDbfs:-90},
+  }));
+  const filters = vi.spyOn(edges[edge], "filter");
+  const record = proposeRecords([{start:1000,end:6000}], edges, "source", snapSettings(), windows, {
+    clock, items:[{proposal:owner,candidate:{proposalEdges:claims}}], searchClaims:[first],
+  }).records[0]![edge];
+  return { record, scans:filters.mock.calls.length };
+}
+
+test.each([
+  {edge:"start" as const, at:1090, ms:1150, p:80, acoustic:50 as const, noisy:false, radius:100},
+  {edge:"end" as const, at:5910, ms:5850, p:80, acoustic:50 as const, noisy:false, radius:150},
+  {edge:"start" as const, at:1090, ms:1150, p:240, acoustic:200 as const, noisy:false, radius:240},
+  {edge:"end" as const, at:5910, ms:5850, p:80, acoustic:200 as const, noisy:false, radius:200},
+  {edge:"start" as const, at:1090, ms:1150, p:80, acoustic:50 as const, noisy:true, radius:300},
+  {edge:"end" as const, at:5910, ms:5850, p:420, acoustic:50 as const, noisy:true, radius:420},
+])("word-guided-second-search measures a missed $edge at $ms with radius $radius", ({edge,at,ms,p,acoustic,noisy,radius}) => {
+  expect(guidedSearch(edge, [], [ms], noisy, acoustic).record.status).toBe("no-boundary");
+  const {record} = guidedSearch(edge, [word(edge, at * 48, p)], [ms], noisy, acoustic);
+  expect(record).toMatchObject({status:"snapped", noisy, shiftMs:ms - (edge === "start" ? 1000 : 6000),
+    target:{seconds:decimalMs(ms),precisionMs:radius}, evidence:{
+      basis:"sound-and-word",text:"sound agrees with word",wordState:"agrees",wordPass:1,precisionMs:radius,
+    }});
+});
+
+test.each([{ms:1250,p:200}, {ms:1180,p:80}])("word-guided-second-search keeps the word alone for $ms with radius $p", ({ms,p}) => {
+  const {record} = guidedSearch("start", [word("start", 1090 * 48, p)], [ms]);
+  expect(record).toMatchObject({status:"no-boundary", evidence:{basis:"word-alone",text:"word alone, no sound boundary",
+    wordClaim:{samples:String(1090 * 48),precisionMs:p},precisionMs:Math.max(130,p)}});
+  expect(record).not.toHaveProperty("target");
+});
+
+test("word-guided-second-search skips clean hits and ineligible or superseded words", () => {
+  const pass = word("start", 1090 * 48, 160);
+  for (const [chain, points] of [
+    [[pass], [1040,1150]],
+    [[{...pass,by:{engine:"premiere",model:null}}], [1150]],
+    [[pass,{...pass,pass:2,basis:"shot" as const,at:48000,precisionMs:100}], [1150]],
+  ] as [Pass[], number[]][]) {
+    const control = guidedSearch("start", [], points);
+    const withWord = guidedSearch("start", chain, points);
+    expect(withWord.scans).toBe(control.scans);
+    const {evidence:controlEvidence, ...acoustic} = control.record;
+    const {evidence, ...actual} = withWord.record;
+    expect(actual).toEqual(acoustic);
+    expect(evidence?.basis).toBe(acoustic.status === "snapped" ? "sound-and-word" : "none");
+    expect(controlEvidence?.wordState).toBe("absent");
+  }
+});
 
 test.each(["start", "end"] as const)("signed-word-window compares both inclusive %s limits to one sample beyond", edge => {
   const left = (edge === "start" ? -150 : -120) * 48;
