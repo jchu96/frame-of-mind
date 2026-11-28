@@ -182,7 +182,7 @@ program
     const count = (state:string)=>keptRows ? keptRows.filter(row=>row.receipt.state===state).length : null;
     const catalog = {path,lastKnown:true,kept:count("kept"),pending:count("pending"),unconfirmed:count("unconfirmed")};
     const scratchReceipts = {readable,path};
-    const receiptBlock = anyKey && !preview.expected;
+    const routeBlocked = anyKey && !preview.expected;
     const prerequisites = {
       node: Number(process.versions.node.split(".")[0]) >= 22,
       geminiKey: key.present,
@@ -201,7 +201,7 @@ program
         })),
       ];
       writeDocument({
-        ok: !receiptBlock && checks.every(check => !check.required || check.ok), checks, commands: media.commands.map(({ command: name, capabilities }) => ({ name, capabilities })), leftovers,
+        ok: !routeBlocked && checks.every(check => !check.required || check.ok), checks, commands: media.commands.map(({ command: name, capabilities }) => ({ name, capabilities })), leftovers,
         roots: { mode: "none", file: null },
         enginePlan:preview, routes, catalog, scratchReceipts, keys:{gemini:{...key,onPurpose:key.present && key.source === "command"},
           twelvelabs:{...twelve,onPurpose:secondKey.onPurpose}},
@@ -209,10 +209,10 @@ program
         commit: RELEASE_COMMIT,
         cliSha256: IS_RELEASE_BUNDLE ? createHash("sha256").update(await readFile(new URL(import.meta.url))).digest("hex") : null,
       });
-      if (receiptBlock || (!anyKey && (key.commandDisabledByEnvironment || key.source === "unknown" || key.source === "command"))) process.exitCode = 1;
+      if (routeBlocked || (!anyKey && (key.commandDisabledByEnvironment || key.source === "unknown" || key.source === "command"))) process.exitCode = 1;
       return;
     }
-    if (!flags.scratch && (!prerequisites.node || !anyKey || receiptBlock)) process.exitCode = 1;
+    if (!flags.scratch && (!prerequisites.node || !anyKey || routeBlocked)) process.exitCode = 1;
     const checks = [
       ["Node >=22", prerequisites.node],
       [`GEMINI_API_KEY (${config.keyLabel()})`, prerequisites.geminiKey],
@@ -230,12 +230,13 @@ program
     }
     if (twelve.commandDisabledByEnvironment) process.stdout.write("Key command switched off by FRAME_OF_MIND_TWELVELABS_KEY_COMMAND.\n");
     process.stdout.write(`Twelve Labs scratch receipts ${readable ? "readable" : "unreadable or unsafe"} in ${path ?? "(account folder unavailable)"}.\n`);
-    for (const line of disclosure(preview)) process.stdout.write(line+"\n");
+    if (anyKey && !preview.planned) process.stdout.write("The default route needs a Gemini key.\n");
+    else for (const line of disclosure(preview)) process.stdout.write(line+"\n");
     for (const [choice,r] of Object.entries(routes)) process.stdout.write(
       (choice === "default" ? "Default route" : "--route "+choice)+": proposer "+(r.proposer ?? "none")+", grader "+(r.grader ?? "none")+" ("+r.reason+").\n");
     if (notice) process.stdout.write(notice+"\n");
     if (preview.reason && preview.reason !== baseline.decision.reason && preview.expected) process.stdout.write(fallbackMessage(preview.reason)+"\n");
-    if (receiptBlock) process.stdout.write("Twelve Labs cannot run until its scratch receipts can be read safely.\n");
+    if (routeBlocked && preview.reason === "receipts-unreadable") process.stdout.write("Twelve Labs cannot run until its scratch receipts can be read safely.\n");
     process.stdout.write(
       `Bluedot MCP: ${redactUrlForDisplay(applicationSetting("BLUEDOT_MCP_URL") || DEFAULT_BLUEDOT_MCP_URL)}\n`,
     );
