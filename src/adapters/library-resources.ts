@@ -92,6 +92,8 @@ export async function removeKept(row:CopyReceipt, request:LibraryRequest, now:st
     const removed = await request(path,{method:"DELETE"});
     if (!removed.ok && removed.status!==404) return removed.status===409 ? "linked" : "delete-refused";
     if ((await request(path)).status!==404) return "unconfirmed-deletion";
+    const listed = await (await request("/assets")).json() as {data?:Array<{_id:string}>};
+    for (const found of listed.data ?? []) await request("/assets/"+found._id,{method:"DELETE"});
     row.sourceState="absent";
   }
   return null;
