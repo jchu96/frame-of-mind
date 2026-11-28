@@ -64,7 +64,7 @@ export class RecordingLibrary {
   async list(local:boolean) {
     const ledger = await readScratchReceipts(this.deps.receiptDirectory);
     if (!ledger.readable) throw unreadable();
-    if (local) return {lastKnown:true,retention:libraryPolicy,entries:ledger.records.map(row=>({...row.receipt,localPath:row.localPath})).filter(r=>r.retention==="keep")};
+    if (local) return {lastKnown:true,retention:libraryPolicy,entries:ledger.records.map(row=>row.receipt).filter(r=>r.retention==="keep")};
     const {catalog,request,records} = await this.account();
     const entries:CopyReceipt[]=[];
     for (const name of new Set(records.filter(r=>r.state!=="deleted").map(r=>r.library!))) {

@@ -1226,7 +1226,7 @@ export class AnalysisOrchestrator {
                 if (!pair || !Number.isSafeInteger(pair.start) || !Number.isSafeInteger(pair.end) ||
                     pair.start < placement.lower || pair.end > placement.upper || pair.start >= pair.end) {
                   const {evidence:_,...rejected}=verdict;
-                  return rejected;
+                  return {...rejected,accepted:false};
                 }
                 const passes = (["start","end"] as const).map((edge,i)=>({
                   pass:i+1,edge,at:pair[edge],basis:"model" as const,precisionMs:1000,by:gradedBy,

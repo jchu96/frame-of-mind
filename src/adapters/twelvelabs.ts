@@ -229,7 +229,7 @@ export class TwelveLabs implements RecordingEngine {
     const r = this.recording;
     const source = this.source();
     return this.receipts.withLibrary(name,async rows=>{
-      const matches = rows.filter(row=>row.state==="kept" && row.recordingSha256===r.sha && row.sentSha256===r.sentSha &&
+      const matches = rows.filter(row=>row.recordingSha256===r.sha && row.sentSha256===r.sentSha &&
         row.model===MARENGO_MODEL && row.sentSpan.every((position,i)=>position===source.sentSpan[i]));
       if (matches.length>1) throw invalidLibraryReply();
       const existing = matches[0];

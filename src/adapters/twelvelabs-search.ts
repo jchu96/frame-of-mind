@@ -26,7 +26,7 @@ export function parseSearchPage(text:string) {
     const page = JSON.parse(text,(key:string,value:unknown,ctx?:{source?:string})=>{
       if (key==="start" || key==="end") return typeof value==="number" ? ctx?.source : undefined;
       if (["","data","page_info","next_page_token","video_id","rank"].includes(key) || /^\d+$/.test(key)) return value;
-      return value;
+      return undefined;
     });
     if (!Array.isArray(page?.data)) throw invalidSearchReply();
     const next:unknown=page.page_info?.next_page_token;
