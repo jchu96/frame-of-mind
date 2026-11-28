@@ -8,7 +8,7 @@ export function withMediaTransfer<T>(work: () => Promise<T>): Promise<T> {
   const run = async () => {
     try { return await work(); }
     catch (error) {
-      const details = preparationDetails();
+      const details = preparationDetails(undefined,error);
       if (details && error instanceof Error) {
         Object.assign(error, {details:{...(error instanceof ContractError && error.details), ...details}});
       }
@@ -18,11 +18,13 @@ export function withMediaTransfer<T>(work: () => Promise<T>): Promise<T> {
   return transfers.getStore() ? run() : transfers.run({started:false}, run);
 }
 
-export function preparationDetails(source?: Record<string, unknown>) {
+export function preparationDetails(source?: Record<string, unknown>, error?:unknown) {
   const transfer = transfers.getStore();
   if (!transfer || transfer.started) return;
   if (source) transfer.source = source;
-  return {...transfer.source, phase:"prepare", sent:false} as const;
+  // A previous upload can fail indexing even when this command sent no media.
+  const phase = error instanceof ContractError && error.details?.reason==="index-failed" ? "index" : "prepare";
+  return {...transfer.source,phase,sent:false} as const;
 }
 
 export function mediaRequestStarted() {

@@ -43,7 +43,7 @@ export class SourceReceipt {
 // publish. Return only information acquired before the failure.
 export function preparationError(error: unknown, source: Record<string, unknown>, tell?: (line: string) => void, preserveError = false) {
   tell?.(`Source coverage: ${JSON.stringify(source)}`);
-  const details = {...(error instanceof ContractError && error.details), ...preparationDetails(source)};
+  const details = {...(error instanceof ContractError && error.details), ...preparationDetails(source,error)};
   if (error instanceof ContractError || (preserveError && error instanceof Error)) return Object.assign(error, {details});
   return new ContractError(faultCode(error), "Could not prepare the recording.", details);
 }

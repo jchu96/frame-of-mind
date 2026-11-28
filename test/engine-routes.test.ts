@@ -790,6 +790,104 @@ it("named-library-resume verifies a pending entry without repeating either creat
   expect(paths).toContain("/indexes/"+entry!.index_id+"/indexed-assets/"+entry!._id);
 });
 
+it("lists a newly failed entry live and offline and counts the kept source in doctor",async()=>{
+  const f = await fixture();
+  const library = await libraryFor(f);
+  const [receipt] = await library.add("rushes",[f.video]);
+  const cli = await routeCli(f,"ambient");
+  const receipts = await import("../src/adapters/twelvelabs-receipts.js");
+  const {readLibraryListReceipts,readScopedListReceipts} = receipts;
+  vi.spyOn(receipts,"readLibraryListReceipts").mockImplementation(path=>readLibraryListReceipts(path ?? f.deps.receiptDirectory));
+  vi.spyOn(receipts,"readScopedListReceipts").mockImplementation(path=>readScopedListReceipts(path ?? f.deps.receiptDirectory));
+  f.account.entryStatus = "failed";
+  try {
+    for (const flags of [[],["--local"]]) {
+      const args=["library","list",...flags];
+      const json=validateCliDocument("library-list",await cli.invoke([...args,"--json"]));
+      expect(json.entries).toMatchObject([{receiptId:receipt!.receiptId,entryState:"failed",reason:"index-failed"}]);
+      expect(await cli.invoke(args)).toMatch(/failed.*index-failed/);
+    }
+    const doctor=validateCliDocument("doctor",await cli.invoke(["doctor","--json"]));
+    expect(doctor.catalog).toMatchObject({kept:0,pending:1,unconfirmed:0});
+  } finally { vi.restoreAllMocks(); }
+});
+
+it("failed-entry-deletable",async()=>{
+  const f = await fixture();
+  const library = await libraryFor(f);
+  const [receipt] = await library.add("rushes",[f.video]);
+  const entry = "/indexes/"+receipt!.indexId+"/indexed-assets/"+receipt!.indexedAssetId;
+  const source = "/assets/"+receipt!.assetId;
+  f.account.entryStatus = "failed";
+  f.account.requests.length = 0;
+  const result = await library.delete(receipt!.receiptId);
+  const requests = f.account.requests;
+  expect(requests.filter(r=>r.method==="DELETE").map(r=>r.path)).toEqual([entry,source]);
+  for (const path of [entry,source]) {
+    const i = requests.findIndex(r=>r.method==="DELETE" && r.path===path);
+    expect(new URL(requests[i]!.url).searchParams.has("force")).toBe(false);
+    expect(requests[i+1]).toMatchObject({method:"GET",path});
+  }
+  expect(result).toMatchObject({state:"deleted",entryState:"absent",sourceState:"absent"});
+});
+
+it("preserves a failed entry when its receipt, source identity or links bar deletion",async()=>{
+  const f = await fixture();
+  const library = await libraryFor(f);
+  const [owned] = await library.add("rushes",[f.video]);
+  const borrowed = (await f.run(searchRun)).manifest.library!.find(r=>r.receiptId===owned!.receiptId)!;
+  const {removeKept} = await import("../src/adapters/library-resources.js");
+  const {twelveTransport} = await import("../src/adapters/twelvelabs.js");
+  f.account.entryStatus = "failed";
+  f.account.requests.length = 0;
+  expect(await removeKept(borrowed,twelveTransport("synthetic-twelve"),f.deps.now())).toBe("identity-unconfirmed");
+  f.account.wrongOwner = true;
+  expect(await library.delete(owned!.receiptId)).toMatchObject({reason:"identity-unconfirmed"});
+  f.account.wrongOwner = false;
+  f.account.entityLinked = true;
+  expect(await library.delete(owned!.receiptId)).toMatchObject({reason:"linked"});
+  f.account.entityLinked = false;
+  f.account.entryStatus = "unrecognized";
+  expect(await library.delete(owned!.receiptId)).toMatchObject({entryState:"unknown",reason:"identity-unconfirmed"});
+  expect(f.account.requests.filter(r=>r.method==="DELETE")).toEqual([]);
+});
+
+const indexFailure = {code:"PROVIDER_REFUSED",details:{phase:"index",reason:"index-failed"},
+  message:expect.stringMatching(/could not index.*delete.*add.*again.*on its own/is)};
+
+it("failed-entry-no-reupload",async()=>{
+  const f = await fixture();
+  const library = await libraryFor(f);
+  f.account.entryStatus = "failed";
+  await expect(library.add("rushes",[f.video])).rejects.toMatchObject(indexFailure);
+  const [entry] = f.account.entries.values();
+  const failed = {state:"pending",entryState:"failed",reason:"index-failed",assetId:entry!.asset_id,indexedAssetId:entry!._id};
+  for (const local of [true,false]) expect((await library.list(local)).entries).toMatchObject([failed]);
+  const [receipt] = (await library.list(true)).entries;
+  f.account.requests.length = 0;
+  const error = await f.run({library:"rushes"}).then(()=>undefined,fault=>fault);
+  expect(error).toMatchObject(indexFailure);
+  const {writeFailure} = await import("../src/cli-contract.js");
+  const {withMediaTransfer} = await import("../src/lib/media-transfer.js");
+  const exitCode = process.exitCode;
+  try {
+    await withMediaTransfer(async()=>writeFailure(error,line=>{
+      const reply = validateCliDocument("analyze",line);
+      expect(reply.error).toMatchObject({...indexFailure,details:{...indexFailure.details,sent:false}});
+    }));
+  } finally { process.exitCode=exitCode; }
+  await expect(library.add("rushes",[f.video])).rejects.toMatchObject(indexFailure);
+  const creates = () => f.account.requests.filter(r=>r.method==="POST" &&
+    (r.path==="/assets" || r.path.endsWith("/indexed-assets"))).map(r=>r.path);
+  expect(creates()).toEqual([]);
+  expect(f.events).not.toContain("wire:gemini");
+  expect(await library.delete(receipt!.receiptId)).toMatchObject({state:"deleted"});
+  f.account.entryStatus = "ready";
+  const [replacement] = await library.add("rushes",[f.video]);
+  expect(replacement).toMatchObject({state:"kept",entryState:"ready"});
+  expect(creates()).toEqual(["/assets","/indexes/"+entry!.index_id+"/indexed-assets"]);
+});
+
 it("owned-delete-library limits deletion to the named receipt and confirms both absences",async()=>{
   const f = await fixture();
   const library = await libraryFor(f);
@@ -1047,6 +1145,16 @@ async function shootFixture() {
       snapSettings:{gapMs:250,windowMs:1000},...overrides},{progress:{report:event=>{if(event.message) f.events.push(event.message)}}});
   return {...f,paths,library,first,second,third,shoot,reset,proposeSample,uploadedBytes};
 }
+
+it("reports a failed shoot index before grading and keeps the failed receipt",async()=>{
+  const f = await shootFixture();
+  f.account.entryStatus = "failed";
+  await expect(f.shoot()).rejects.toMatchObject(indexFailure);
+  expect((await f.library.list(true)).entries).toContainEqual(expect.objectContaining({entryState:"failed",reason:"index-failed"}));
+  expect(f.uploadedBytes).toEqual([]);
+  expect(f.geminiRequests).toEqual([]);
+  expect(f.account.requestMediaBytes.filter(Boolean)).toEqual([]);
+});
 
 it("records bytes and a proposal request when its stand-in analyzes one fixture recording",async()=>{
   const f=await shootFixture();

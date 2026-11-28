@@ -74,6 +74,7 @@
                 "unknown",
                 "indexing",
                 "ready",
+                "failed",
                 "absent",
                 "expired"
               ]

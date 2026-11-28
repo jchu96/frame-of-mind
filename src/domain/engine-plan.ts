@@ -9,7 +9,7 @@ const role = actorSchema.extend({source:z.enum(["flag","recipe","default","file"
 const route = z.strictObject({proposer:role,grader:role});
 export const engineNames = ["gemini","twelvelabs"] as const;
 export type EngineName = typeof engineNames[number];
-export const engineReason = z.enum(["index-timeout","quota","media-limit","rate-limit","network","request-timeout",
+export const engineReason = z.enum(["index-timeout","index-failed","quota","media-limit","rate-limit","network","request-timeout",
   "key-refused","invalid-reply","local-media-unavailable","receipts-unreadable","storage-address","storage-host-refused"]);
 export type EngineReason = z.infer<typeof engineReason>;
 export const libraryPolicy = "stays until you delete it or the provider's index expires";
