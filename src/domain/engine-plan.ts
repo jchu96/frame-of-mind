@@ -128,7 +128,7 @@ export function checkDirectUpload(plan: EnginePlan, bytes: number | undefined, a
     const {width,height} = selection.picture ?? {};
     if (!width || !height || width < 360 || height < 360 || width > 5184 || height > 2160 || Math.max(width,height)*10 > Math.min(width,height)*24)
       message = pictureLimitHint;
-    else if (bytes > DIRECT_UPLOAD_BYTES && selection.duration === undefined) message = durationLimitHint;
+    else if (bytes > DIRECT_UPLOAD_BYTES && !Number.isFinite(selection.duration)) message = durationLimitHint;
     else if (selection.duration !== undefined &&
       (selection.duration < 1 || selection.duration > (plan.planned!.proposer.engine === "twelvelabs" ? 7200 : 14400)))
       message = durationLimitHint;

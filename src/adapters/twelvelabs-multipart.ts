@@ -53,7 +53,7 @@ export async function prepareMultipart(blob:Blob, name:string, receipt:CopyRecei
       seen.add(index);
       let url:URL, decoded:string;
       try { url = new URL(address.url); decoded = decodeURIComponent(address.url); } catch { throw unsafe(); }
-      if (url.protocol !== "https:" || url.username || url.password || url.hash || url.host.length > 260 ||
+      if (url.protocol !== "https:" || url.hostname === "api.twelvelabs.io" || url.username || url.password || url.hash || url.host.length > 260 ||
           keys.some(key=>key && (address.url.includes(key) || decoded.includes(key)))) throw unsafe();
       host ??= url.host;
       if (url.host !== host) throw unsafe();
@@ -67,13 +67,14 @@ export async function prepareMultipart(blob:Blob, name:string, receipt:CopyRecei
   async function renew(index:number, deadline:AbortSignal) {
     const count = Math.min(50,total-index+1);
     const batch = await api(path+"/presigned-urls",{...jsonPost({start:index,count}),signal:deadline});
-    if (z.object({upload_id:z.literal(uploadId)}).safeParse(batch).success === false) throw invalid();
+    if (!z.object({upload_id:z.literal(uploadId)}).safeParse(batch).success) throw invalid();
     issued.delete(index);
     accept(batch,index,index+count-1);
     if (!issued.has(index)) throw invalid();
   }
 
   return async () => {
+    const used = new Set<string>();
     for (let index=1;index<=total;index++) {
       const timeout = AbortSignal.timeout(120_000);
       const deadline = signal ? AbortSignal.any([signal,timeout]) : timeout;
@@ -85,7 +86,8 @@ export async function prepareMultipart(blob:Blob, name:string, receipt:CopyRecei
         const address = issued.get(index);
         if (attempt || !address || address.expires <= Date.parse(now())) await renew(index,deadline);
         const target = issued.get(index)!;
-        if (target.expires <= Date.parse(now())) throw invalid();
+        if (target.expires <= Date.parse(now()) || used.has(target.url)) throw invalid();
+        used.add(target.url);
         let put:Response | undefined;
         deadline.throwIfAborted();
         mediaRequestStarted();

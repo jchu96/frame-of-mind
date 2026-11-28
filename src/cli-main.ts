@@ -517,7 +517,7 @@ program
           },
         );
         if (flags.json && failureFolder) {
-          throw new CliError(faultCode(error), "Analysis failed.", {
+          throw new CliError(faultCode(error), failedRun?.library?.some(copy=>copy.uploadId) && error instanceof CliError && error.details?.reason === "media-limit" ? error.message : "Analysis failed.", {
             ...(error instanceof CliError && error.details), runFolder: resolve(failureFolder),
             ...(failedRun?.enginePlan && {enginePlan:failedRun.enginePlan,engineCalls:failedRun.engineCalls}),
             ...(failedRun?.library && {library:failedRun.library,indexWait:failedRun.indexWait}),

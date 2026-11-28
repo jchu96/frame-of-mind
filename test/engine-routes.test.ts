@@ -581,3 +581,13 @@ it.each(["lost-create","interrupted-piece"])("interrupted-pieces keeps custody a
   expect(account.sessions).toHaveLength(1);
   expect(await savedCopies(f.deps.receiptDirectory)).toContainEqual(expect.objectContaining(expected));
 });
+
+it("key-not-to-storage refuses an issued address containing a tool credential",async()=>{
+  const account = new MultipartAccount();
+  account.changeReply = reply=>{reply.upload_urls[0]!.url += "&key=synthetic-gemini-key";};
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  const result = await f.run({proposer:"twelvelabs"}).catch(e=>e);
+  expect(account.parts.flatMap(p=>p.credentials)).toEqual([]);
+  expect(result).toMatchObject({details:{reason:"storage-address",phase:"prepare",sent:false}});
+});
