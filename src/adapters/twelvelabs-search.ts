@@ -38,7 +38,7 @@ const evidenceOptions = {picture:"visual",sound:"audio",words:"transcription"};
 export type IndexedSearchSource = {recording:CandidateRecording;from:bigint;end?:bigint;rate:{num:number;den:number}};
 type Query = {indexId:string;queries:readonly string[];budget:number;evidence:EvidenceKind[];
   request:(path:string,init?:RequestInit)=>Promise<Response>};
-type Group = {ordinal:number;hits:Hit[];best:number};
+type Group = {entryId:string;ordinal:number;hits:Hit[];best:number};
 
 function project(clip:Record<string,unknown>,source:IndexedSearchSource,phrase:string,ordinal:number,result:number):Hit|undefined {
   if (typeof clip.rank!=="number" || !Number.isSafeInteger(clip.rank) || clip.rank<1) throw invalidSearchReply();
@@ -62,6 +62,7 @@ function project(clip:Record<string,unknown>,source:IndexedSearchSource,phrase:s
 
 export class LibrarySearch {
   readonly receipt:SearchReceipt = {queries:[],omittedByLimit:0,windows:[]};
+  readonly entryByCandidate=new Map<string,string>();
   readonly members = new Map<string,Candidate[]>();
   readonly groups:Group[]=[];
   candidates:Candidate[]=[];
@@ -88,7 +89,7 @@ export async function searchLibrary(args:Query, entries:Map<string,IndexedSearch
     if (entries.size) form.set("filter",JSON.stringify({id:[...entries.keys()]}));
     form.set("index_id",args.indexId); form.set("query_text",phrase); form.set("group_by","clip"); form.set("operator","or");
     for (const kind of args.evidence) form.append("search_options",evidenceOptions[kind]);
-    const eligible:{search:LibrarySearch;hit:Hit}[]=[];
+    const eligible:{entryId:string;search:LibrarySearch;hit:Hit}[]=[];
     let response=await args.request("/search",{method:"POST",body:form});
     const seen=new Set<string>();
     let result=0;
@@ -106,7 +107,7 @@ export async function searchLibrary(args:Query, entries:Map<string,IndexedSearch
         const search=sources.get(hash)!;
         if (!single) search.receipt.queries[index]!.returned++;
         const hit=project(clip,source,phrase,ordinal,result);
-        if (hit) { matched.add(hash); eligible.push({search,hit}); }
+        if (hit) { matched.add(hash); eligible.push({entryId:id.data,search,hit}); }
       }
       if (!page.next) break;
       if (page.next==="." || page.next===".." || seen.has(page.next)) throw invalidSearchReply();
@@ -114,22 +115,23 @@ export async function searchLibrary(args:Query, entries:Map<string,IndexedSearch
       response=await args.request("/search/"+encodeURIComponent(page.next));
     }
     const kept=eligible.sort((a,b)=>a.hit.rank-b.hit.rank).slice(0,args.budget);
-    kept.sort((a,b)=>Number(compare(a.hit.first,b.hit.first)));
-    for (const {search,hit} of kept) {
+    kept.sort((a,b)=>a.entryId.localeCompare(b.entryId) || Number(compare(a.hit.first,b.hit.first)));
+    for (const {entryId,search,hit} of kept) {
       search.receipt.queries[index]!.kept++;
       const previous=search.groups.at(-1);
-      if (previous?.ordinal===ordinal && compare(previous.hits.at(-1)!.last,hit.first)===0n) {
+      if (previous?.entryId===entryId && previous.ordinal===ordinal && compare(previous.hits.at(-1)!.last,hit.first)===0n) {
         previous.hits.push(hit);
         previous.best=Math.min(previous.best,hit.rank);
-      } else search.groups.push({ordinal,hits:[hit],best:hit.rank});
+      } else search.groups.push({entryId,ordinal,hits:[hit],best:hit.rank});
     }
   }
   for (const search of sources.values()) {
     search.groups.sort((a,b)=>a.best-b.best || a.ordinal-b.ordinal || a.hits[0]!.row.start-b.hits[0]!.row.start);
     search.receipt.omittedByLimit=Math.max(0,search.groups.length-args.budget);
-    search.candidates=search.groups.slice(0,args.budget).map(({hits})=>{
+    search.candidates=search.groups.slice(0,args.budget).map(({entryId,hits})=>{
       const members=hits.map(h=>h.row);
       const first=members[0]!,last=members.at(-1)!;
+      search.entryByCandidate.set(first.id,entryId);
       search.members.set(first.id,members);
       search.receipt.windows.push({candidateId:first.id,members:hits.map(h=>({id:h.row.id,rank:h.rank}))});
       return {...first,end:last.end,precisionMs:{start:first.precisionMs.start,end:last.precisionMs.end}};

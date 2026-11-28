@@ -19,7 +19,7 @@ type Result={recordingSha256:string} & (
   {state:"run";runId:string} | {state:"unmeasured";reason:"file-missing"|"fingerprint-mismatch"} | {state:"failed";receiptId:string}
 );
 export interface ShootSource {
-  receipt:CopyReceipt;
+  entries:ReadonlyMap<string,CopyReceipt>;
   search:LibrarySearch;
   document:CandidatesDocument;
   scheduled:number;
@@ -82,6 +82,7 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
   const results:Result[]=[];
   const counts={hitRecordings:0,runs:0,unmeasured:0,unmatchedHits:0,returned:0,kept:0,scheduled:0,omitted:0};
   const reply={library:options.library,candidatesByFingerprint,results,counts,enginePlan:plan};
+  const receiptsByEntry=new Map<string,CopyReceipt>();
   let outcome:Awaited<ReturnType<typeof searchLibrary>>;
   try {
     const lookup=await (await request("/indexes?index_name="+encodeURIComponent(options.library))).json();
@@ -94,6 +95,7 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
       const r=row.receipt,recording=r.recording!;
       if (recording.recordingSha256!==r.recordingSha256 || entries.has(r.indexedAssetId!)) throw invalidLibraryReply();
       const rate=recording.unit==="tick" ? {num:recording.tick.den,den:recording.tick.num} : recording.rate;
+      receiptsByEntry.set(r.indexedAssetId!,r);
       entries.set(r.indexedAssetId!,{recording,rate,from:BigInt(r.sentSpan[0]),end:BigInt(r.sentSpan[1])});
       files.set(r.recordingSha256,row);
     }
@@ -169,7 +171,7 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
         throw e;
       }
       if (await sha256File(video)!==hash) { unmeasured("fingerprint-mismatch"); continue; }
-      const run=await deps.grade({...options,video,contextMode:"none"}, {receipt,search,document,scheduled:take,plan,disclose});
+      const run=await deps.grade({...options,video,contextMode:"none"}, {entries:receiptsByEntry,search,document,scheduled:take,plan,disclose});
       if (run.outcome.status==="failed") results.push({recordingSha256:hash,state:"failed",receiptId:receipt.receiptId});
       else { results.push({recordingSha256:hash,state:"run",runId:run.manifest.runId}); counts.runs++; }
     } catch {

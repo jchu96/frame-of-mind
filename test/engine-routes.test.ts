@@ -879,7 +879,7 @@ it("shoot-groups-by-fingerprint grades adjacent cuts of one recording on their o
   const row=reply.results.find(r=>r.state==="run");
   expect(row?.state).toBe("run");
   if (row?.state==="run") {
-    const result=manifests.find(file=>file.path.endsWith("/"+row.runId+"/outcome.json"));
+    const result=manifests.find(file=>file.path.endsWith("/"+row.runId+"/analysis-outcome.json"));
     expect(JSON.parse(result!.body).candidates).toMatchObject({selected:2,failed:0,rejected:2});
   }
 });

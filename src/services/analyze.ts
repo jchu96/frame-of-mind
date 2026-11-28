@@ -653,7 +653,7 @@ export class AnalysisOrchestrator {
         this.now,this.sleep,tellRoute,recordUpload,execution.signal,options.library,queries,options.searchEvidence,options.maxIncidents) : undefined;
       if (shoot) {
         if (!twelve) throw new ContractError("CAPABILITY_MISSING","Private library unavailable.");
-        twelve.borrow(shoot.receipt,shoot.search);
+        twelve.borrow(shoot.entries,shoot.search);
       }
       let finishedCopies = false;
       const finishCopies = async () => {
@@ -1192,7 +1192,12 @@ export class AnalysisOrchestrator {
           const originalWindow = candidate;
           const row = proposalsByWindow.get(candidate)!;
           const members = twelve?.searchAdapter?.members.get(row.id);
-          const placement = placementWindow(row,sourceClock,members);
+          const entryId=shoot?.search.entryByCandidate.get(row.id);
+          const entry=entryId && shoot ? shoot.entries.get(entryId) : undefined;
+          if (shoot && !entry?.assetId) throw new ContractError("PROVIDER_REFUSED","Invalid indexed grading window.",{reason:"invalid-reply"});
+          const placement = placementWindow(row,sourceClock,members,entry?.sentSpan);
+          const assetWindow=entry && placementWindow(row,sourceClock,members,entry.sentSpan,BigInt(entry.sentSpan[0]));
+          const gradingPlacement=engine==="twelvelabs" && assetWindow ? assetWindow : placement;
           if (placement) candidate = {...candidate,start:secondsToTimestamp(Math.floor(placement.start)),end:secondsToTimestamp(Math.ceil(placement.end))};
           // CLI jobs account against a separate upload grant and omit inline images.
           const frames = soundOnly || execution.jobScratchRoot ? undefined : await extractDetailStills(
@@ -1238,8 +1243,10 @@ export class AnalysisOrchestrator {
                   await shoot.disclose(line);
                   plan.disclosures=[...shoot.plan.disclosures!];
                 }
-                const detail = await measured("grader",[window.start,window.end],()=>adapterFor("grader").grade(
-                  {start:candidate.start, end:candidate.end, ...(placement && {placementWindow:placement}), ...(options.withholdGraderClaim ? {summary:"",withheld:true} : {summary:row.reason || row.label, surface:row.surface})},
+                const grade=entry && engine==="twelvelabs" ? twelve!.gradeEntry.bind(twelve!,entry) :
+                  (...args:Parameters<RecordingEngine["grade"]>)=>adapterFor("grader").grade(...args);
+                const detail = await measured("grader",[window.start,window.end],()=>grade(
+                  {start:candidate.start, end:candidate.end, ...(gradingPlacement && {placementWindow:gradingPlacement}), ...(options.withholdGraderClaim ? {summary:"",withheld:true} : {summary:row.reason || row.label, surface:row.surface})},
                   effectiveTranscript && (alignment || transcriptIsDerived)
                     ? nearbyTranscript(
                         effectiveTranscript,
@@ -1276,7 +1283,7 @@ export class AnalysisOrchestrator {
                     inferenceWindow:[placement.start,placement.end],utc:this.now(),state:"attempted",result:"failed"};
                   tighteningCalls.push(call);
                   try {
-                    const reply=await twelve.tighten(placement,queries[Number(row.id.split("-")[1])-1]!);
+                    const reply=await twelve.tighten(assetWindow ?? placement,queries[Number(row.id.split("-")[1])-1]!,entry);
                     call.state="sent";
                     for (const edge of ["start","end"] as const) {
                       const refinement=reply[edge];
