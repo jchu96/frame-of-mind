@@ -1063,6 +1063,29 @@ it.each([undefined,"gemini","twelvelabs"])("shoot-search-no-fallback on grader %
   expect(f.events.filter(line=>line.startsWith("wire:"))).toEqual([]);
 });
 
+it.each([3,2])("keeps one hit per recording at B=1 and grades the top %i windows across the shoot",async limit=>{
+  const f=await shootFixture();
+  const ranked=[f.third,f.first,f.second];
+  f.account.searchRows=video_id=>{
+    const rank=ranked.findIndex(entry=>entry.indexedAssetId===video_id)+1;
+    return [{video_id,rank,start:rank*2,end:rank*2+3}];
+  };
+  f.account.placement=null;
+  const reply=await f.shoot({grader:"twelvelabs",maxIncidents:1,maxShootMoments:limit});
+  const documents=ranked.map(entry=>reply.candidatesByFingerprint[entry.recordingSha256]);
+  expect(documents.map(doc=>doc?.candidates.length)).toEqual([1,1,1]);
+  expect(Object.keys(reply.candidatesByFingerprint)).toHaveLength(3);
+  for (const [i,doc] of documents.entries()) {
+    const start=(i+1)*50;
+    expect(doc).toMatchObject({recording:{recordingSha256:ranked[i]!.recordingSha256},
+      candidates:[{start,end:start+75}]});
+  }
+  expect(reply.counts).toMatchObject({hitRecordings:3,returned:3,kept:3,scheduled:limit,omitted:3-limit});
+  const graded=f.account.requests.filter(r=>r.method==="POST" && r.path==="/analyze/tasks")
+    .map(r=>JSON.parse(r.body).video.asset_id).sort();
+  expect(graded).toEqual(ranked.slice(0,limit).map(entry=>entry.assetId).sort());
+});
+
 it("shoot-disclosure-before-request",async()=>{
   const f=await shootFixture();
   f.account.searchRows=video_id=>video_id===f.third.indexedAssetId ? [] :
