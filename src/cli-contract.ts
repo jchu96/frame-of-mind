@@ -1,4 +1,4 @@
-import { shootFailureMessage } from "./services/shoot-search.js";
+import { allEntriesFailedMessage, shootFailureMessage } from "./services/shoot-search.js";
 import { indexFailedMessage } from "./adapters/library-resources.js";
 import { libraryLimitHint } from "./domain/engine-plan.js";
 import { preparationDetails, withMediaTransfer } from "./lib/media-transfer.js";
@@ -40,7 +40,9 @@ export function writeFailure(caught: unknown, write = stdoutLine) {
   const details = error instanceof ContractError ? error.details : undefined;
   const document = failureDocument(code, preparation ? {...details, ...preparation} : details);
   if (error instanceof ContractError && error.message===shootFailureMessage) document.error.message=shootFailureMessage;
-  if (code==="PROVIDER_REFUSED" && details?.reason==="index-failed") document.error.message=indexFailedMessage;
+  if (code==="PROVIDER_REFUSED" && details?.reason==="index-failed") {
+    document.error.message=error instanceof ContractError && error.message===allEntriesFailedMessage ? allEntriesFailedMessage : indexFailedMessage;
+  }
   if (error instanceof MissingJobArgumentError || error instanceof FrameGridError) document.error.message = error.message;
   if (error instanceof ContractError && error.code === "PROVIDER_LIMIT" && error.details?.engine === "twelvelabs" && error.details.reason === "media-limit") {
     if ([libraryLimitHint,directUploadHint,soundOnlyHint,pictureLimitHint,durationLimitHint].includes(error.message)) document.error.message = error.message;

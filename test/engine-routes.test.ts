@@ -1298,6 +1298,8 @@ it.each([3,2])("keeps one hit per recording at B=1 and grades the top %i windows
 
 it("shoot-disclosure-before-request",async()=>{
   const f=await shootFixture();
+  // This entry was ready locally. Without a hit its live queue must not delay grading.
+  f.account.entries.get(f.third.indexedAssetId!)!.status="indexing";
   f.account.searchRows=video_id=>video_id===f.third.indexedAssetId ? [] :
     [{video_id,rank:video_id===f.first.indexedAssetId ? 1 : 2,start:4,end:13}];
   const reply=await f.shoot({maxShootMoments:1});
@@ -1328,6 +1330,7 @@ it("shoot-path-private",async()=>{
 
 it("serves the shoot reply from analyze without a recording or context provider",async()=>{
   const f=await shootFixture();
+  f.account.entries.get(f.third.indexedAssetId!)!.status="failed";
   const recipe=join(f.root,"shoot-recipe.json");
   await writeFile(recipe,JSON.stringify(f.options.recipe));
   const {program}=await import("../src/cli-main.js");
@@ -1341,7 +1344,10 @@ it("serves the shoot reply from analyze without a recording or context provider"
     await program.parseAsync(["analyze","--library","rushes","--query","opening","--route","two-engines","--json",
       "--recipe-file",recipe,"--output",f.options.outputRoot,"--max-shoot-moments","1"],{from:"user"});
     const reply=validateCliDocument("analyze",stdout.mock.calls.map(([chunk])=>chunk).join(""));
-    expect(reply.counts).toMatchObject({hitRecordings:2,runs:2,scheduled:1,omitted:1});
+    expect(reply.counts).toMatchObject({hitRecordings:2,runs:2,scheduled:1,omitted:1,failedEntries:1});
+    expect(f.events.filter(line=>/could not be indexed/i.test(line))).toEqual([
+      expect.stringMatching(/^1 entry could not be indexed\..*deleted and added again\.\n$/),
+    ]);
     expect(reply.enginePlan.disclosures[0]).toContain("0 bytes");
     expect(f.uploadedBytes).toHaveLength(1);
     const manifests=(await filesBelow(f.options.outputRoot)).filter(file=>file.path.endsWith("/manifest.json"));

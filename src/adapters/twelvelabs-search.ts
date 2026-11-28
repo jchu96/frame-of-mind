@@ -37,6 +37,7 @@ export function parseSearchPage(text:string) {
 const evidenceOptions = {picture:"visual",sound:"audio",words:"transcription"};
 export type IndexedSearchSource = {recording:CandidateRecording;from:bigint;end?:bigint;rate:{num:number;den:number}};
 type Query = {indexId:string;queries:readonly string[];budget:number;evidence:EvidenceKind[];
+  includeHit?:(entryId:string)=>Promise<boolean>;
   request:(path:string,init?:RequestInit)=>Promise<Response>};
 type Group = {entryId:string;ordinal:number;hits:Hit[];best:number};
 
@@ -103,6 +104,7 @@ export async function searchLibrary(args:Query, entries:Map<string,IndexedSearch
         const clip=value as Record<string,unknown>|null;
         const id=remoteId.safeParse(clip?.video_id);
         if (!clip || !id.success) throw invalidSearchReply();
+        if (args.includeHit && !await args.includeHit(id.data)) continue;
         const source=entries.get(id.data);
         if (single) single.receipt.queries[index]!.returned++;
         if (!source) { unmatchedHits++; continue; }
