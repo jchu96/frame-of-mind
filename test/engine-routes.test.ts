@@ -1146,11 +1146,44 @@ async function shootFixture() {
   return {...f,paths,library,first,second,third,shoot,reset,proposeSample,uploadedBytes};
 }
 
-it("reports a failed shoot index before grading and keeps the failed receipt",async()=>{
+it("whole shoot skips a failed entry and searches the rest",async()=>{
+  const f=await shootFixture();
+  f.account.entries.get(f.third.indexedAssetId!)!.status="failed";
+  const reply=await f.shoot({grader:"twelvelabs"});
+  validateCliDocument("analyze",JSON.stringify({schemaVersion:1,...reply}));
+  const ready=[f.first,f.second];
+  const hashes=ready.map(r=>r.recordingSha256).sort();
+  expect(Object.keys(reply.candidatesByFingerprint).sort()).toEqual(hashes);
+  expect(reply.results.map(r=>r.recordingSha256).sort()).toEqual(hashes);
+  expect(reply.counts).toMatchObject({hitRecordings:2,runs:2,failedEntries:1});
+  expect(f.events.filter(line=>/could not be indexed/i.test(line))).toEqual([
+    expect.stringMatching(/1 entry could not be indexed.*delet.*add.*again/i),
+  ]);
+  const posts=f.account.requests.filter(r=>r.method==="POST");
+  const searches=posts.filter(r=>r.path==="/search");
+  expect(searches).toHaveLength(1);
+  const form=new Map<string,string>(JSON.parse(searches[0]!.body));
+  expect(JSON.parse(form.get("filter")!).id.sort()).toEqual(ready.map(r=>r.indexedAssetId).sort());
+  const grades=posts.filter(r=>r.path==="/analyze/tasks");
+  expect(grades.map(r=>JSON.parse(r.body).video.asset_id).sort()).toEqual(ready.map(r=>r.assetId).sort());
+  expect(posts).toHaveLength(searches.length+grades.length);
+  expect(f.uploadedBytes).toEqual([]);
+  expect(f.account.requestMediaBytes.filter(Boolean)).toEqual([]);
+  expect((await f.library.list(true)).entries).toContainEqual(expect.objectContaining({
+    receiptId:f.third.receiptId,entryState:"failed",reason:"index-failed",
+  }));
+});
+
+it("reports index-failed when every shoot entry failed and sends no search or media",async()=>{
   const f = await shootFixture();
   f.account.entryStatus = "failed";
-  await expect(f.shoot()).rejects.toMatchObject(indexFailure);
-  expect((await f.library.list(true)).entries).toContainEqual(expect.objectContaining({entryState:"failed",reason:"index-failed"}));
+  await expect(f.shoot()).rejects.toMatchObject({code:"PROVIDER_REFUSED",details:{reason:"index-failed",phase:"index"},
+    message:expect.stringMatching(/nothing to search/i)});
+  expect(f.events.filter(line=>/could not be indexed/i.test(line))).toEqual([
+    expect.stringMatching(/3 entries could not be indexed.*delet.*add.*again/i),
+  ]);
+  expect((await f.library.list(true)).entries.filter(r=>r.entryState==="failed" && r.reason==="index-failed")).toHaveLength(3);
+  expect(f.account.requests.filter(r=>r.method==="POST")).toEqual([]);
   expect(f.uploadedBytes).toEqual([]);
   expect(f.geminiRequests).toEqual([]);
   expect(f.account.requestMediaBytes.filter(Boolean)).toEqual([]);
@@ -1265,6 +1298,8 @@ it.each([3,2])("keeps one hit per recording at B=1 and grades the top %i windows
 
 it("shoot-disclosure-before-request",async()=>{
   const f=await shootFixture();
+  // This entry was ready locally. Without a hit its live queue must not delay grading.
+  f.account.entries.get(f.third.indexedAssetId!)!.status="indexing";
   f.account.searchRows=video_id=>video_id===f.third.indexedAssetId ? [] :
     [{video_id,rank:video_id===f.first.indexedAssetId ? 1 : 2,start:4,end:13}];
   const reply=await f.shoot({maxShootMoments:1});
@@ -1295,6 +1330,7 @@ it("shoot-path-private",async()=>{
 
 it("serves the shoot reply from analyze without a recording or context provider",async()=>{
   const f=await shootFixture();
+  f.account.entries.get(f.third.indexedAssetId!)!.status="failed";
   const recipe=join(f.root,"shoot-recipe.json");
   await writeFile(recipe,JSON.stringify(f.options.recipe));
   const {program}=await import("../src/cli-main.js");
@@ -1308,7 +1344,10 @@ it("serves the shoot reply from analyze without a recording or context provider"
     await program.parseAsync(["analyze","--library","rushes","--query","opening","--route","two-engines","--json",
       "--recipe-file",recipe,"--output",f.options.outputRoot,"--max-shoot-moments","1"],{from:"user"});
     const reply=validateCliDocument("analyze",stdout.mock.calls.map(([chunk])=>chunk).join(""));
-    expect(reply.counts).toMatchObject({hitRecordings:2,runs:2,scheduled:1,omitted:1});
+    expect(reply.counts).toMatchObject({hitRecordings:2,runs:2,scheduled:1,omitted:1,failedEntries:1});
+    expect(f.events.filter(line=>/could not be indexed/i.test(line))).toEqual([
+      expect.stringMatching(/^1 entry could not be indexed\..*deleted and added again\.\n$/),
+    ]);
     expect(reply.enginePlan.disclosures[0]).toContain("0 bytes");
     expect(f.uploadedBytes).toHaveLength(1);
     const manifests=(await filesBelow(f.options.outputRoot)).filter(file=>file.path.endsWith("/manifest.json"));

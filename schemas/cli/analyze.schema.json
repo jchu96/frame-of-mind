@@ -255,6 +255,9 @@
             "unmatchedHits": {
               "$ref": "#/definitions/proposal_count"
             },
+            "failedEntries": {
+              "$ref": "#/definitions/proposal_count"
+            },
             "returned": {
               "$ref": "#/definitions/proposal_count"
             },

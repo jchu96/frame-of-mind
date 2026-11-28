@@ -5,6 +5,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+- Whole-shoot search skips entries the provider could not index, reports how many were skipped, and grades hits on the remaining recordings. If every entry failed, it reports `index-failed`.
+
 - A failed library index entry now shows `failed` and `index-failed`. You can delete the kept entry and source, then add the recording again. Runs keep the receipt and explain how to recover.
 
 - Speech snap reports what placed each edge. Clean sound found by the sound-only search keeps its position and radius whether a word agrees or disagrees. After a miss, an eligible word can guide one more search for an agreeing boundary. A word alone can fill a remaining miss or replace a disagreeing noisy measurement. Word placements preserve the author’s native claim and show the tool’s radius separately. The trial figures come from synthetic voices only.
