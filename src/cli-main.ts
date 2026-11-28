@@ -455,7 +455,9 @@ program
             if (plan.reason && plan.reason !== decision.reason) process.stderr.write(fallbackMessage(plan.reason) + "\n");
             if (hint) process.stderr.write(hint + "\n");
           }
-          writeDocument({enginePlan:plan,routeReason:plan.reason ?? decision.basis});
+          writeDocument({enginePlan:plan,routeReason:plan.reason ?? decision.basis,
+            keys:{gemini:{present:gemini.present,onPurpose:gemini.present && gemini.source === "command",source:gemini.source},
+              twelvelabs:{present:twelve.present,onPurpose:twelve.present && twelve.source === "command",source:twelve.source}}});
           return;
         }
         if (!plan.planned) {

@@ -353,7 +353,7 @@ On a clean launch, ordinary CLI commands select the first available provider key
 | 2 | Key command | Use the launch environment’s `FRAME_OF_MIND_KEY_COMMAND` JSON string array, or the account’s `keyCommand` setting when the variable is absent. |
 | 3 | The working folder’s `.env` | Read the literal assignment when both higher sources are absent. |
 
-Set `FRAME_OF_MIND_KEY_COMMAND='[]'` to skip the key command and its settings file for one launch. `doctor` reports that the variable switched it off.
+Set `FRAME_OF_MIND_KEY_COMMAND='[]'` to skip Gemini key-command lookup for one launch. `doctor` reports that the variable switched it off.
 
 An empty or invalid assignment stops the lookup. A failed command ends the run without falling back to the folder key. Run `frameofmind doctor` to see the source without displaying the key. Jobs use only the `GEMINI_API_KEY` in the launch environment.
 

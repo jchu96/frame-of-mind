@@ -809,3 +809,33 @@ it.each([
     }
   } finally {vi.restoreAllMocks();}
 });
+
+it("previews an unspecified proposer without acquiring an ambient recipient",async()=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient");
+    const doctor = validateCliDocument("doctor",await cli.invoke(["doctor","--json"]));
+    expect(doctor.routes).toEqual({
+      default:{proposer:"gemini",grader:"gemini",reason:"second-key-ambient"},
+      "two-engines":{proposer:"twelvelabs",grader:"gemini",reason:"route-flag"},
+      "one-engine":{proposer:"gemini",grader:"gemini",reason:"route-flag"},
+    });
+    const preview = validateCliDocument("analyze",await cli.invoke(["analyze","--dry-run","--json",
+      "--source","none","--video",f.video,"--grader","gemini"]));
+    expect(preview.keys.twelvelabs).toEqual({present:true,onPurpose:false,source:"environment"});
+    expect(preview.enginePlan).toMatchObject({reason:"second-key-ambient",used:null,expected:{proposer:{engine:"gemini"}}});
+    const {reply} = await cli.analyze("--grader","gemini");
+    expect(reply.enginePlan.used).toMatchObject({proposer:{engine:"gemini"},grader:{engine:"gemini"}});
+    expect(f.account.requests).toEqual([]);
+  } finally {vi.restoreAllMocks();}
+});
+
+it("rejects an unknown account route before sending or echoing its value",async()=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient","private-fixture-route");
+    await expect(cli.analyze()).rejects.toMatchObject({code:"USAGE",details:{reason:"invalid-route"},
+      message:expect.not.stringContaining("private-fixture-route")});
+    expect(f.account.requests).toEqual([]);
+  } finally {vi.restoreAllMocks();}
+});

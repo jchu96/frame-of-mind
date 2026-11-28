@@ -70,6 +70,9 @@
     "allOf": [{"$ref":"#/definitions/source"}],
     "properties": {
       "enginePlan":{"$ref":"#/definitions/enginePlan"},
+      "keys":{"type":"object","required":["gemini","twelvelabs"],"additionalProperties":{
+        "type":"object","required":["present","onPurpose","source"],"properties":{
+          "present":{"type":"boolean"},"onPurpose":{"type":"boolean"},"source":{"enum":["command","environment","dotenv","unknown","none"]}}}},
       "routeReason":{"type":"string","description":"Reason for the previewed route."},
       "engineCalls":{"type":"array","items":{
         "type":"object","required":["role","engine","model","material","sentExtent","inferenceWindow","utc","state","result"],

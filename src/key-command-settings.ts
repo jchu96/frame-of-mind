@@ -55,8 +55,8 @@ function accountSettings(home: string, path: string, uid: number): {defaultRoute
     const engines = Object.keys(map ?? {});
     if (engines.some(name => !Object.hasOwn(selectors,name))) throw new Error();
     // JSON.parse collapses duplicate properties. Count members outside strings.
-    const members = raw.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length - 1;
-    if (members !== keys.length + engines.length) throw new Error();
+    const members = (json:string) => json.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length - 1;
+    if (members(raw) !== members(JSON.stringify(data))) throw new Error();
     return {defaultRoute:data.defaultRoute, commands:map ?? {gemini:data.keyCommand}};
   } finally { closeSync(fd); }
 }

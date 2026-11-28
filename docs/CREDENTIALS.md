@@ -147,7 +147,7 @@ the same JSON array through the inherited `FRAME_OF_MIND_KEY_COMMAND`. The file 
 have mode 0600 in a 0700 tool directory. A linked file is refused. See the
 [setup commands](../README.md) in the README. The CLI reads the file as application settings without expansion.
 Use `frameofmind doctor` to see the source and settings path. It checks the command without running it.
-Set `FRAME_OF_MIND_KEY_COMMAND='[]'` to skip the reader and its settings file for this launch. On a clean launch an ordinary command can then use the folder key. Doctor reports the opt-out in text and as `key.commandDisabledByEnvironment` in JSON.
+Set `FRAME_OF_MIND_KEY_COMMAND='[]'` to skip Gemini key-command lookup for this launch. On a clean launch an ordinary command can then use the folder key. Doctor reports the opt-out in text and as `key.commandDisabledByEnvironment` in JSON.
 Native Windows supports the environment and folder sources. WSL follows Linux.
 
 Node accepts operator-supplied preloads and loaders, including those in
