@@ -47,6 +47,11 @@ export const exactSpanSchema = z.strictObject({ start: boundSchema, endExclusive
 }, "A source span must have increasing bounds on one grid.");
 export type ExactSpan = z.infer<typeof exactSpanSchema>;
 
+export function spanContainsBound(span: ExactSpan, bound: Bound): boolean {
+  return bound.unit === span.start.unit && sameRate(boundRate(span.start), boundRate(bound))
+    && boundIndex(bound) >= boundIndex(span.start) && boundIndex(bound) < boundIndex(span.endExclusive);
+}
+
 export function sourceBound(clock: RangeClock, index: bigint, provenance: Provenance = { origin: "cut", precisionMs: 0 }): Bound {
   const {rate, unit} = clock.grid;
   const base = {clock: "source" as const, ...provenance};

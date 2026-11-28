@@ -10,7 +10,7 @@ import { measurementSearch, measurementWindow, proposalEdges, resolveEdges } fro
 import { latestPosition, placementWindow, proposalWindow } from "./proposal-windows.js";
 import { rangeTranscript } from "./range-context.js";
 import { rangeUsage, type RangeRequest } from "../domain/range-clock.js";
-import { type Bound, boundIndex, boundMillis, humanTime, modelBound, modelSpan, sourceBound } from "../domain/source-bound.js";
+import { type Bound, boundIndex, boundMillis, humanTime, modelBound, modelSpan, sourceBound, spanContainsBound } from "../domain/source-bound.js";
 import { preparationError, SourceReceipt } from "../domain/source-receipt.js";
 import { isRanged, withSourceRecording, maxRangeSeconds as resolveMaxVideoSeconds } from "./source-recording.js";
 import { applicationSetting } from "../lib/application-settings.js";
@@ -680,7 +680,7 @@ export class AnalysisOrchestrator {
         ...(twelve?.search && {search:twelve.search}),
         ...(catalog?.copies.length && {library:catalog.copies,indexWait:twelve!.indexWait})});
       const now = this.now;
-      async function measured<T>(role:"proposer"|"grader",window:NonNullable<EngineCall["inferenceWindow"]>,work:(onReply:()=>void)=>Promise<T>,candidateIndex?:number) {
+      async function measured<T>(role:"proposer"|"grader",window:NonNullable<EngineCall["inferenceWindow"]>,work:(onReply:()=>void)=>Promise<T>,candidateIndex?:number, sentStillTimes?:Bound[]) {
         const actor = plan.used![role];
         const entry:EngineCall = {role,engine:actor.engine as EngineCall["engine"],model:actor.model!,
           material:role === "proposer" ? actor.model==="marengo3.0" ? "operator phrases and indexed asset" : "selected recording and proposal instruction" : "selected recording, grading window and scoped evidence",
@@ -688,8 +688,13 @@ export class AnalysisOrchestrator {
         if (candidateIndex === undefined) preGradeCalls.push(entry);
         else gradeCallsByCandidate[candidateIndex] = entry;
         try {
-          const result = await work(() => { entry.state="sent"; });
-          entry.state="sent"; entry.result="complete";
+          const confirmSent = () => {
+            entry.state="sent";
+            if (sentStillTimes) entry.sentStillTimes=sentStillTimes;
+          };
+          const result = await work(confirmSent);
+          confirmSent();
+          entry.result="complete";
           if (role==="proposer" && actor.engine==="twelvelabs" && twelve?.partial) {
             entry.result="partial"; entry.reason="proposal-incomplete";
           }
@@ -1209,7 +1214,7 @@ export class AnalysisOrchestrator {
         // screenshots, failure accounting, the circuit breaker, and progress
         // counts match a sequential run.
         type DetailAttempt =
-          | { kind: "validated"; result: AnalysisDetail; stillTimes?: string[]; exactStillTimes?: Bound[]; citedStill?: string }
+          | { kind: "validated"; result: AnalysisDetail; placementWindow: boolean; stills?: {seconds:number; exactTime:Bound}[]; citedStill?: string }
           | { kind: "failed"; error: CandidateAnalysisError }
           | { kind: "provider"; reason:import("../domain/engine-plan.js").EngineReason; attempts:0|1 };
         let stopped:import("../domain/engine-plan.js").EngineReason | undefined;
@@ -1301,7 +1306,7 @@ export class AnalysisOrchestrator {
                   clock.modelClipClock,
                   stills,
                   ...(ranged ? [duration] as [number|undefined] : []),
-                ),indexNumber);
+                ),indexNumber, placement && frames ? frames.map(frame => frame.exactTime!) : undefined);
                 span.setAttributes({ "frame_of_mind.candidate_accepted": detail.accepted });
                 if (!placement || detail.placement===undefined) return detail;
                 const {placement:pair,...verdict} = detail;
@@ -1369,7 +1374,8 @@ export class AnalysisOrchestrator {
               const seconds = timestampToSeconds(result.evidence.timestamp);
               citedStill = frames?.find(frame => frame.seconds === seconds)?.path;
             }
-            return { kind: "validated", result, citedStill, exactStillTimes:frames?.map(f => f.exactTime!), stillTimes: frames?.map(frame => secondsToTimestamp(frame.seconds)) };
+            return { kind: "validated", result, citedStill, placementWindow:!!placement,
+              stills:frames?.map(frame => ({seconds:frame.seconds, exactTime:frame.exactTime!})) };
           } catch (error) {
             if (engine === "twelvelabs" && error instanceof ContractError) {
               const reason = engineReason.safeParse(error.details?.reason);
@@ -1428,30 +1434,37 @@ export class AnalysisOrchestrator {
             }
             if (attempt.kind === "failed") throw attempt.error;
             let result = attempt.result;
-            if (attempt.stillTimes?.length === 0) {
+            const itemStills = attempt.placementWindow
+              ? attempt.stills?.filter(still => spanContainsBound(exactSpan,still.exactTime))
+              : attempt.stills;
+            if (attempt.stills?.length === 0) {
               const notes = (result.confidenceNotes ?? "").slice(0, 10_000 - unavailableStillWarning.length - 1);
               result = { ...result, confidenceNotes: notes ? `${notes}\n${unavailableStillWarning}` : unavailableStillWarning };
             }
             // The request asks for screen words only from a labelled still. A
             // quote that cites any other time was not read from one: drop it.
             const cited = result.evidence?.timestamp;
+            const citedImage = cited === undefined ? undefined : itemStills?.find(still => still.seconds === timestampToSeconds(cited));
             const screenTextNotFromStill = result.evidence?.verbatimUiText !== undefined
-              && !(cited !== undefined && attempt.stillTimes?.some(time => timestampToSeconds(time) === timestampToSeconds(cited)));
+              && !citedImage;
             if (screenTextNotFromStill) {
               const { verbatimUiText: _removed, ...evidence } = result.evidence!;
               const notes = (result.confidenceNotes ?? "").slice(0, 10_000 - unreadScreenTextWarning.length - 1);
               result = { ...result, evidence, confidenceNotes: notes ? `${notes}\n${unreadScreenTextWarning}` : unreadScreenTextWarning };
             }
             assertNotCanceled(execution.signal);
-            assertEvidenceWithinCandidate(
+            if (!attempt.placementWindow) assertEvidenceWithinCandidate(
               result.evidence?.timestamp,
               row.chain.length && row.basis.start==="search-hit" ? secondsToTimestamp(Math.floor(sourceClock.elapsed(BigInt(edges.start.at)-sourceClock.from))) : candidate.start,
               row.chain.length && row.basis.end==="search-hit" ? secondsToTimestamp(Math.ceil(sourceClock.elapsed(BigInt(edges.end.at)-sourceClock.from))) : candidate.end,
             );
             if (result.evidence?.timestamp) {
               const sec = timestampToSeconds(result.evidence.timestamp);
-              const stillIndex = result.evidence.verbatimUiText !== undefined ? attempt.stillTimes?.indexOf(result.evidence.timestamp) ?? -1 : -1;
-              const exactTime = attempt.exactStillTimes?.[stillIndex] ?? modelBound(sourceClock, sec, 0n, sourceClock.cutLength);
+              const reported = modelBound(sourceClock, sec, 0n, sourceClock.cutLength);
+              if (attempt.placementWindow && !spanContainsBound(exactSpan,reported)) {
+                throw new CandidateAnalysisError({code:"evidence_out_of_range", attempts:1});
+              }
+              const exactTime = result.evidence.verbatimUiText !== undefined && citedImage ? citedImage.exactTime : reported;
               if (boundIndex(exactTime) >= boundIndex(exactSpan.endExclusive)) {
                 throw new CandidateAnalysisError({code:"evidence_out_of_range", attempts:1});
               }
@@ -1459,16 +1472,15 @@ export class AnalysisOrchestrator {
             }
             const members = twelve?.searchAdapter?.members.get(row.id);
             const item: AnalysisItem = { ...provenance, ...(members && members.length>1 && {proposalMembers:members}), candidate: sourceCandidate, result };
-            if (attempt.stillTimes) {
-              item.exactStillTimes = attempt.exactStillTimes!;
+            if (itemStills) {
+              item.exactStillTimes = itemStills.map(still => still.exactTime);
               item.stillTimes = item.exactStillTimes.map(humanTime);
             }
             if (!soundOnly && screenTextNotFromStill) item.screenTextNotFromStill = true;
-            if (!soundOnly && options.screenshots && result.accepted) {
+            if (!soundOnly && options.screenshots && result.accepted && !(attempt.placementWindow && !itemStills?.length)) {
               const stagingImage = join(screenshotDirectory,`moment-${indexNumber+1}-capture.png`);
-              if (attempt.citedStill) {
-                const i = attempt.stillTimes!.indexOf(cited!);
-                item.screenshotExactTime = attempt.exactStillTimes![i];
+              if (attempt.citedStill && citedImage) {
+                item.screenshotExactTime = citedImage.exactTime;
                 await rename(attempt.citedStill, stagingImage);
               } else {
                 const position = {clock:sourceClock,span:exactSpan,target:result.evidence?.exactTime ?? exactSpan.start,
@@ -1477,6 +1489,10 @@ export class AnalysisOrchestrator {
                   options.recipe.screenshotStrategy === "settled" ? {start:candidate.start,end:candidate.end} : undefined,position);
               }
               if (item.screenshotExactTime) {
+                if (attempt.placementWindow && !spanContainsBound(exactSpan,item.screenshotExactTime)) {
+                  await rm(stagingImage,{force:true});
+                  throw new CandidateAnalysisError({code:"evidence_out_of_range", attempts:1});
+                }
                 item.screenshot = `moment-${String(indexNumber+1).padStart(2,"0")}-${item.screenshotExactTime.unit}-${boundIndex(item.screenshotExactTime)}.png`;
                 await rename(stagingImage,join(screenshotDirectory,item.screenshot));
               } else await rm(stagingImage,{force:true});
@@ -1494,6 +1510,8 @@ export class AnalysisOrchestrator {
               end: sourceCandidate.end, exactSpan,
               code: error.code,
               attempts: error.attempts,
+              ...(attempt.kind === "validated" && attempt.placementWindow && error.code === "evidence_out_of_range"
+                && {reason:"invalid-reply" as const}),
               ...(error.issues.length ? { issues: [...error.issues] } : {}),
             });
             await reportWarning(progress, {

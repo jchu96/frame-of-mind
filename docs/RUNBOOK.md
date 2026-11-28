@@ -195,7 +195,9 @@ In ordinary CLI and local Studio runs, each detail request can carry native PNGs
 even when screenshot output is off. A moment under 10 seconds gets its midpoint.
 Longer moments also get frames two seconds inside either end. The midpoint has
 first claim on the 15 MB base64 budget. Each item's `stillTimes` lists the
-recording times actually sent. With none available, the record carries a warning.
+recording times actually sent that belong to the item. For library search, inspect
+the grader's `sentStillTimes` in `manifest.json` for the complete set before placement.
+With no frames available at grading time, the record carries a warning.
 A citation matching a carried still saves that exact picture for every recipe.
 A screen quotation (`evidence.verbatimUiText`) citing any other time is removed: the item gains
 `screenTextNotFromStill: true` and the note "Screen text was not read from a still."; the record, its

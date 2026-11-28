@@ -223,6 +223,9 @@
                   },
                   "receiptId": {
                     "type": "string"
+                  },
+                  "reason": {
+                    "enum": ["index-timeout","index-failed","quota","media-limit","rate-limit","network","request-timeout","key-refused","invalid-reply","local-media-unavailable","receipts-unreadable","storage-address","storage-host-refused","response_missing","invalid_json","schema_validation","evidence_out_of_range","generation_failed","unexpected_failure"]
                   }
                 }
               }

@@ -8,15 +8,17 @@ import { accountScope, readScratchReceipts, ScratchReceipts } from "../adapters/
 import { LibrarySearch, searchLibrary, type IndexedSearchSource } from "../adapters/twelvelabs-search.js";
 import { checkedTwelveRequest, twelveTransport } from "../adapters/twelvelabs.js";
 import type { CandidatesDocument } from "../domain/candidates.js";
+import { CandidateAnalysisError, type CandidateFailureCode } from "../domain/analysis-outcome.js";
 import { ContractError, UsageError } from "../domain/contract-error.js";
-import { checkRoles, enginePlan, engineReason, type EnginePlan, type RouteDecision } from "../domain/engine-plan.js";
+import { checkRoles, enginePlan, engineReason, type EnginePlan, type EngineReason, type RouteDecision } from "../domain/engine-plan.js";
 import type { CopyReceipt } from "../domain/engine-receipts.js";
 import { sha256File } from "../lib/files.js";
 import type { AnalyzeExecutionOptions, AnalyzeResult, VideoOnlyAnalyzeOptions } from "./analyze.js";
 
 export type ShootOptions=Omit<VideoOnlyAnalyzeOptions,"video"> & {video?:string;library:string;maxShootMoments?:number};
 type Result={recordingSha256:string} & (
-  {state:"run";runId:string} | {state:"unmeasured";reason:"file-missing"|"fingerprint-mismatch"} | {state:"failed";receiptId:string}
+  {state:"run";runId:string} | {state:"unmeasured";reason:"file-missing"|"fingerprint-mismatch"} |
+  {state:"failed";receiptId:string;reason?:EngineReason | CandidateFailureCode | "unexpected_failure"}
 );
 export interface ShootSource {
   entries:ReadonlyMap<string,CopyReceipt>;
@@ -233,11 +235,22 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
         counts.omitted+=take;
         continue;
       }
-      if (run.outcome.status==="failed") results.push({recordingSha256:hash,state:"failed",receiptId:receipt.receiptId});
-      else { results.push({recordingSha256:hash,state:"run",runId:run.manifest.runId}); counts.runs++; }
-    } catch {
+      const outcome=run.outcome;
+      const placedRowFailed=outcome.schemaVersion===2 && outcome.failures.some(failure=>
+        failure.code==="evidence_out_of_range" && failure.reason==="invalid-reply");
+      if (outcome.status==="failed" && !placedRowFailed) {
+        const first=outcome.failures[0]!;
+        const reason=outcome.schemaVersion===2 ? outcome.failures[0]?.reason : undefined;
+        results.push({recordingSha256:hash,state:"failed",receiptId:receipt.receiptId,reason:reason ?? first.code});
+      } else {
+        results.push({recordingSha256:hash,state:"run",runId:run.manifest.runId});
+        counts.runs++;
+      }
+    } catch (error) {
       execution.signal?.throwIfAborted();
-      results.push({recordingSha256:hash,state:"failed",receiptId:receipt.receiptId});
+      const reason=error instanceof ContractError ? engineReason.safeParse(error.details?.reason).data : undefined;
+      results.push({recordingSha256:hash,state:"failed",receiptId:receipt.receiptId,
+        reason:reason ?? (error instanceof CandidateAnalysisError ? error.code : "unexpected_failure")});
     }
   }
   return reply;

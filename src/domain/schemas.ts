@@ -3,8 +3,7 @@ import { engineRunFields } from "./engine-receipts.js";
 import { engineItemsSchema, enginePlanSchema } from "./engine-plan.js";
 import { itemProvenance, proposalEdgesSchema } from "./proposal-edges.js";
 import { rangeFields } from "./range-fields.js";
-import { boundSchema, boundIndex, boundRate, exactSpanSchema, humanTime } from "./source-bound.js";
-import { sameRate } from "./media-clock.js";
+import { boundSchema, exactSpanSchema, humanTime, spanContainsBound } from "./source-bound.js";
 import { tokenUsageSchema } from "./token-usage.js";
 import { THINKING_LEVELS } from "./types.js";
 import { canonicalLanguageTag } from "./transcript-language.js";
@@ -167,11 +166,9 @@ const exactItem = z.strictObject({...analysisItemSchema.shape, ...itemProvenance
   result:analysisDetailSchema.extend({evidence:exactEvidence.optional(),confidenceNotes:z.string().max(10120).optional()}), exactStillTimes:z.array(boundSchema).max(3).optional(),
   screenshotExactTime:boundSchema.optional(),
 }).superRefine((item, ctx) => {
-  const {start, endExclusive} = item.candidate.exactSpan;
   const bounds = [...item.exactStillTimes ?? [], item.result.evidence?.exactTime, item.screenshotExactTime];
   for (const bound of bounds) {
-    if (bound && (bound.unit !== start.unit || !sameRate(boundRate(start), boundRate(bound))
-      || boundIndex(bound) < boundIndex(start) || boundIndex(bound) >= boundIndex(endExclusive))) {
+    if (bound && !spanContainsBound(item.candidate.exactSpan, bound)) {
       ctx.addIssue({code:"custom", message:"Evidence and images must be within the exact candidate span."});
     }
   }

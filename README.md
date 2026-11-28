@@ -250,7 +250,9 @@ The durable source of truth is local:
 
 Local `analyze` and Studio detail requests carry up to three native-size stills.
 The model is asked to quote screen text only from one labelled still. Each item's
-`stillTimes` lists the recording times actually sent, even with `--no-screenshots`.
+`stillTimes` lists the attached stills that belong to that item, even with `--no-screenshots`.
+For library search, the grading call in the manifest records all attached stills in
+`sentStillTimes`. A placed item keeps only those inside its exact span.
 When a citation matches a still, the saved screenshot uses its exact bytes.
 The stills of one request total at most 15 MB once encoded: the midpoint still is taken first, then the
 others that fit. A still that does not fit is not sent and is never scaled down; when none fits, the
