@@ -73,7 +73,7 @@ export class LibrarySearch {
   }
 }
 
-/** Rank once per query across eligible index entries. Merge and cap only within a fingerprint. */
+/** Search once per query and rank its hits separately for each recording. */
 export async function searchLibrary(args:Query, entries:Map<string,IndexedSearchSource>, single?:LibrarySearch) {
   const sources=new Map<string,LibrarySearch>();
   for (const {recording} of entries.values()) {
@@ -83,13 +83,16 @@ export async function searchLibrary(args:Query, entries:Map<string,IndexedSearch
   const matched=new Set<string>();
   for (const [index,phrase] of args.queries.entries()) {
     const ordinal=index+1;
-    for (const search of sources.values()) search.receipt.queries.push({
-      ordinal,budget:args.budget,evidenceKinds:args.evidence,returned:0,kept:0,gradedWindows:0});
+    const hitsBySource=new Map<LibrarySearch,{entryId:string;hit:Hit}[]>();
+    for (const search of sources.values()) {
+      hitsBySource.set(search,[]);
+      search.receipt.queries.push({
+        ordinal,budget:args.budget,evidenceKinds:args.evidence,returned:0,kept:0,gradedWindows:0});
+    }
     const form=new FormData();
     if (entries.size) form.set("filter",JSON.stringify({id:[...entries.keys()]}));
     form.set("index_id",args.indexId); form.set("query_text",phrase); form.set("group_by","clip"); form.set("operator","or");
     for (const kind of args.evidence) form.append("search_options",evidenceOptions[kind]);
-    const eligible:{entryId:string;search:LibrarySearch;hit:Hit}[]=[];
     let response=await args.request("/search",{method:"POST",body:form});
     const seen=new Set<string>();
     let result=0;
@@ -107,22 +110,27 @@ export async function searchLibrary(args:Query, entries:Map<string,IndexedSearch
         const search=sources.get(hash)!;
         if (!single) search.receipt.queries[index]!.returned++;
         const hit=project(clip,source,phrase,ordinal,result);
-        if (hit) { matched.add(hash); eligible.push({entryId:id.data,search,hit}); }
+        if (hit) {
+          matched.add(hash);
+          hitsBySource.get(search)!.push({entryId:id.data,hit});
+        }
       }
       if (!page.next) break;
       if (page.next==="." || page.next===".." || seen.has(page.next)) throw invalidSearchReply();
       seen.add(page.next);
       response=await args.request("/search/"+encodeURIComponent(page.next));
     }
-    const kept=eligible.sort((a,b)=>a.hit.rank-b.hit.rank).slice(0,args.budget);
-    kept.sort((a,b)=>a.entryId.localeCompare(b.entryId) || Number(compare(a.hit.first,b.hit.first)));
-    for (const {entryId,search,hit} of kept) {
-      search.receipt.queries[index]!.kept++;
-      const previous=search.groups.at(-1);
-      if (previous?.entryId===entryId && previous.ordinal===ordinal && compare(previous.hits.at(-1)!.last,hit.first)===0n) {
-        previous.hits.push(hit);
-        previous.best=Math.min(previous.best,hit.rank);
-      } else search.groups.push({entryId,ordinal,hits:[hit],best:hit.rank});
+    for (const [search,hits] of hitsBySource) {
+      const kept=hits.sort((a,b)=>a.hit.rank-b.hit.rank).slice(0,args.budget);
+      search.receipt.queries[index]!.kept=kept.length;
+      kept.sort((a,b)=>a.entryId.localeCompare(b.entryId) || Number(compare(a.hit.first,b.hit.first)));
+      for (const {entryId,hit} of kept) {
+        const previous=search.groups.at(-1);
+        if (previous?.entryId===entryId && previous.ordinal===ordinal && compare(previous.hits.at(-1)!.last,hit.first)===0n) {
+          previous.hits.push(hit);
+          previous.best=Math.min(previous.best,hit.rank);
+        } else search.groups.push({entryId,ordinal,hits:[hit],best:hit.rank});
+      }
     }
   }
   for (const search of sources.values()) {
