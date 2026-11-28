@@ -62,7 +62,7 @@ export async function prepareMultipart(blob:Blob, name:string, receipt:CopyRecei
   }
   accept(response,1,total);
   await receipts.announceHost(receipt,host!);
-  await tell("Twelve Labs storage host for this recording: "+host+".");
+  if (!Object.hasOwn(fetch,"inMemoryAssetRequest")) await tell("Twelve Labs storage host for this recording: "+host+".");
   const path = endpoint+"/"+uploadId;
   async function renew(index:number, deadline:AbortSignal) {
     const count = Math.min(50,total-index+1);
