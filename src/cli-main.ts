@@ -423,8 +423,13 @@ program
         const shoot=!meetingId && !flags.video && flags.library!==undefined && !!(flags.query ?? loaded.recipe.searchQueries)?.length;
         if (!shoot && !flags.source) throw new CommanderError(2,"commander.missingMandatoryOptionValue","A context source is required.");
         if (!shoot && flags.maxShootMoments!==undefined) throw new UsageError("conflicting-options","The shoot limit requires a library search without a recording.");
+        const proposer = flags.candidates ? "file" : flags.proposer ?? loaded.recipe.engines?.proposer;
+        const grader = flags.grader ?? loaded.recipe.engines?.grader;
         const preference = routePreference(flags.route,config.defaultRoute(),flags,loaded.recipe.engines,!!flags.candidates);
         const gemini = config.keyReport();
+        if (!flags.dryRun && gemini.source === "command" && (grader === "gemini" || proposer === "gemini" || (!grader && gemini.present))) {
+          await config.providerKey();
+        }
         const twelve = config.keyReport("twelvelabs");
         const decision = decideRoute(preference,{present:twelve.present,onPurpose:twelve.source === "command"});
         const writePreview = (plan:ReturnType<typeof enginePlan>)=>writeDocument({
@@ -441,9 +446,8 @@ program
           if ((flags.maxShootMoments!==undefined && !/^[1-9]\d*$/.test(flags.maxShootMoments)) || !Number.isSafeInteger(limit))
             throw new UsageError("invalid-max-moments","Invalid shoot moment limit.");
           requireShootRoute(decision);
-          const choice=flags.grader ?? loaded.recipe.engines?.grader;
           const twelveKey=flags.dryRun ? undefined : await config.providerKey("twelvelabs");
-          const wantGemini=choice==="gemini" || (!choice && gemini.present);
+          const wantGemini=grader==="gemini" || (!grader && gemini.present);
           const apiKey=!flags.dryRun && wantGemini ? await config.providerKey() : undefined;
           if (flags.dryRun) {
             const plan=enginePlan({...common,routeDecision:decision,recipe:loaded.recipe.engines,file:false,search:true,available:gemini.present,
@@ -468,11 +472,6 @@ program
             }
           } finally { process.off("SIGINT" as never,interrupt); }
           return;
-        }
-        const proposer = flags.candidates ? "file" : flags.proposer ?? loaded.recipe.engines?.proposer;
-        const grader = flags.grader ?? loaded.recipe.engines?.grader;
-        if (!flags.dryRun && gemini.source === "command" && (grader === "gemini" || proposer === "gemini" || (!grader && gemini.present))) {
-          await config.providerKey();
         }
         if (!flags.dryRun && decision.includeSecond && twelve.source === "command" && (proposer === "twelvelabs" || grader === "twelvelabs" || (!proposer && twelve.present))) {
           await config.providerKey("twelvelabs");
