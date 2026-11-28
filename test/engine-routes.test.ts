@@ -722,6 +722,7 @@ it.each(["file-missing","fingerprint-mismatch"])("whole-shoot-three-recordings %
   const reply=await f.shoot();
   expect(f.uploadedBytes).toEqual(["first recording"]);
   expect(f.account.requestMediaBytes.every(bytes=>bytes===0)).toBe(true);
+  validateCliDocument("analyze",JSON.stringify({schemaVersion:1,...reply}));
   expect(reply.counts).toMatchObject({hitRecordings:2,runs:1,unmeasured:1});
   expect(reply.results).toContainEqual({recordingSha256:f.second.recordingSha256,state:"unmeasured",reason});
   expect(reply.candidatesByFingerprint[f.second.recordingSha256]).toMatchObject({

@@ -2924,3 +2924,9 @@ Use `library list --json --local` to inspect the private catalog offline. Use `l
 When indexing times out, keep the receipt ID and repeat the original analyze command with the same bytes, range, account and library. The default wait is 900 seconds plus half the selected duration, rounded up. Set `--index-wait-seconds N` to choose another limit. If identity is uncertain, inspect the live listing. A pending deletion names the outstanding resources. Resolve any shared use before repeating `library delete RECEIPT --json`. Two concurrent users can still change an entity link between a link check and deletion.
 
 `library add` uses whole files and limits each direct upload to 200 MB. A time range applies only to analysis. The local catalog is private to the operating-system account. Only that catalog associates receipt IDs with local paths.
+
+### Search the indexed shoot
+
+Run `frameofmind analyze --library rushes --query "opening remarks" --max-shoot-moments 6 --json`. The first lines on stderr give the finder’s media volume and the upper bound for grading. Before grading, check the actual recording fingerprints, spans, durations and bytes. The reply and run manifests carry the disclosure in the engine plan.
+
+Read each result alongside its fingerprint’s candidates document. For `file-missing` or `fingerprint-mismatch`, restore the indexed recording to its catalog location to grade those claims. An unmatched hit belongs to an entry outside the local catalog. A queue timeout preserves the library. Retry with a longer wait, or analyse each file on its own with `analyze --source none --video FILE`.
