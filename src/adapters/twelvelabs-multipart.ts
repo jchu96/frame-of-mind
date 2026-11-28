@@ -29,8 +29,8 @@ const jsonPost = (body:unknown):RequestInit=>({method:"POST",headers:{"Content-T
 /** Engine control requests and signed storage PUTs use separate transports. */
 export async function prepareMultipart(blob:Blob, name:string, receipt:CopyReceipt, receipts:ScratchReceipts,
   api:Api, tell:(line:string)=>Promise<void>, keys:readonly string[], now:()=>string, signal?:AbortSignal) {
-  const response = await api(endpoint,jsonPost({filename:name,type:"video",total_size:blob.size,
-    user_metadata:{operationId:receipt.operationId}}),receipt);
+  const response = await api(endpoint,jsonPost({filename:name,type:blob.type.startsWith("audio/") ? "audio" : "video",total_size:blob.size,
+    user_metadata:{operationId:receipt.operationId}}),receipt.retention==="keep" ? undefined : receipt);
   const fields = sessionFields.safeParse(response);
   if (!fields.success) throw invalid();
   const {assetId,uploadId} = await receipts.saveSession(receipt,fields.data);

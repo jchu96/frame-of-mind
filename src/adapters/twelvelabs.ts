@@ -120,6 +120,7 @@ export interface TwelveRecording {
 type GradeArguments = Parameters<RecordingEngine["grade"]>;
 export class TwelveLabs implements RecordingEngine {
   private asset?:Promise<string>;
+  private libraryMultipartKeys?:readonly string[];
   private multipart?:()=>Promise<string>;
   partial = false;
   readonly indexWait:{limitSeconds:number;elapsedMs:number};
@@ -213,11 +214,19 @@ export class TwelveLabs implements RecordingEngine {
     return "recording."+({ "video/mp4":"mp4","video/webm":"webm","video/quicktime":"mov","audio/wav":"wav","audio/mpeg":"mp3","audio/flac":"flac"}[this.recording.mime] ?? "video");
   }
   async prepareLargeUpload(keys:readonly string[]) {
+    if (this.library) {
+      this.libraryMultipartKeys = keys;
+      await this.ensureLibrary();
+      return;
+    }
     const blob = await this.verifiedBlob(MULTIPART_UPLOAD_BYTES);
     const receipt = await this.receipts.intent(this.source(),"upload");
+    this.multipart = await this.multipartTransfer(blob,receipt,keys);
+  }
+  private async multipartTransfer(blob:Blob,receipt:CopyReceipt,keys:readonly string[]) {
     const transfer = await prepareMultipart(blob,this.filename(),receipt,this.receipts,
       (path,init,creation)=>this.data("upload",path,init,creation),this.tell,keys,this.now,this.signal);
-    this.multipart = async()=>{
+    return async()=>{
       const id = await transfer();
       this.recordUpload();
       await this.ready("/assets/"+id,"index",id,receipt.operationId);
@@ -226,6 +235,11 @@ export class TwelveLabs implements RecordingEngine {
   }
   private async upload(kept?:CopyReceipt) {
     if (this.multipart) return this.multipart();
+    if (kept && this.libraryMultipartKeys) {
+      const blob = await this.verifiedBlob(MULTIPART_UPLOAD_BYTES);
+      const transfer = await this.multipartTransfer(blob,kept,this.libraryMultipartKeys);
+      return transfer();
+    }
     const blob = await this.verifiedBlob(DIRECT_UPLOAD_BYTES);
     const receipt = kept ?? await this.receipts.intent(this.source(),"upload");
     const form = new FormData();
@@ -266,6 +280,8 @@ export class TwelveLabs implements RecordingEngine {
       try {
         if (existing) {
           await this.tell("Resuming "+row.receiptId+".");
+          if (row.reason==="multipart-unfinished" || (row.step==="upload-intent" && row.reason==="creation-unknown"))
+            throw invalidLibraryReply();
           let lookupError:unknown;
           const verifiedIndex = await inspectResources(row,async path=>{
             try { return await this.raw("index",path,{},undefined,0,true); }

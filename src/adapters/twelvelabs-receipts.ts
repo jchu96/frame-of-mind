@@ -75,6 +75,10 @@ export async function readScratchReceipts(directory?:string, create=false, inclu
   }
 }
 
+export function pendingMultipartCount(records:ReadableReceipts["records"], scope?:string) {
+  return records.filter(({receipt})=>receipt.reason==="multipart-unfinished" && (!scope || receipt.accountScope===scope)).length;
+}
+
 function accountScope(key:string) {
   return createHash("sha256").update("twelvelabs account\0").update(key).digest("hex");
 }
@@ -242,6 +246,11 @@ export class ScratchReceipts {
   async created(receipt:CopyReceipt, id:unknown) {
     const parsed = remoteId.safeParse(id);
     if (!parsed.success) throw new ContractError("PROVIDER_REFUSED","Invalid creation response.",{engine:"twelvelabs",phase:receipt.operation,reason:"invalid-reply"});
+    if (receipt.retention==="keep") {
+      Object.assign(receipt,{assetId:parsed.data,sourceState:"present",step:"upload",state:"pending",reason:null});
+      await this.write(receipt,false);
+      return parsed.data;
+    }
     if (receipt.operation === "upload") receipt.assetId = parsed.data;
     else receipt.taskId = parsed.data;
     receipt.state = "pending"; receipt.reason = "cleanup";

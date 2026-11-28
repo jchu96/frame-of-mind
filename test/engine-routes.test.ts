@@ -889,3 +889,48 @@ it("merges adjacent hits in source order and records each phrase's budget and ra
   expect(run.analysis.items[0]?.proposalMembers?.map(m=>m.id)).toEqual(["hit-1-2","hit-1-1"]);
   expect(run.manifest.search?.windows[0]?.members.map(m=>m.rank)).toEqual([1,2]);
 });
+
+it("adds a large recording to a library in pieces and reuses its kept receipt",async()=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
+  const library = await libraryFor(f);
+  await truncate(f.video,200_000_001);
+  await expect(library.add("rushes",[f.video],true)).rejects.toMatchObject({details:{reason:"media-limit",phase:"prepare",sent:false}});
+  expect(account.wire).toEqual([]);
+  account.beforePiece = async()=>{
+    expect(f.events).toContain("Twelve Labs storage host for this recording: storage.invalid.");
+  };
+  const [kept] = await library.add("rushes",[f.video]);
+  expect(f.events.slice(0,3).join(" ")).toContain("deletion of pieces is unconfirmed");
+  expect(kept).toMatchObject({state:"kept",owned:true,retention:"keep",sourceState:"present",entryState:"ready",
+    assetId:account.sessions[0]!.reply.asset_id,storageHost:"storage.invalid"});
+  expect((await library.add("rushes",[f.video]))[0]).toMatchObject({receiptId:kept!.receiptId,owned:false});
+  expect(account.sessions).toHaveLength(1);
+  expect(account.entryCreates).toHaveLength(1);
+});
+
+it("counts an abandoned library upload in live and local listings and doctor",async()=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
+  const library = await libraryFor(f);
+  await truncate(f.video,200_000_001);
+  account.changeReply = reply=>{reply.upload_urls=[];};
+  await expect(library.add("rushes",[f.video])).rejects.toMatchObject({details:{reason:"media-limit",sent:false}});
+  const pending = {state:"pending",reason:"multipart-unfinished",expiresAt:account.sessions[0]!.reply.expires_at};
+  for (const local of [false,true]) {
+    expect(await library.list(local)).toMatchObject({pendingMultipart:1,lastKnown:local,entries:[pending]});
+  }
+  expect(await library.delete((await library.list(true)).entries[0]!.receiptId)).toMatchObject(pending);
+  await expect(library.add("rushes",[f.video])).rejects.toBeDefined();
+  expect(account.sessions).toHaveLength(1);
+  const receipts = await import("../src/adapters/twelvelabs-receipts.js");
+  const scan = await receipts.readScratchReceipts(f.deps.receiptDirectory);
+  const {program} = await import("../src/cli-main.js");
+  vi.spyOn(receipts,"readScratchReceipts").mockResolvedValue(scan);
+  vi.stubEnv("TWELVELABS_API_KEY","synthetic-twelve");
+  const stdout = vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  try {
+    await program.parseAsync(["doctor","--json"],{from:"user"});
+    expect(JSON.parse(stdout.mock.calls.map(([chunk])=>chunk).join("")).scratchReceipts.pendingMultipart).toBe(1);
+  } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});

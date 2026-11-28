@@ -47,7 +47,7 @@ export class MultipartAccount extends TwelveLabsAccount {
     if (request.url === sessionEndpoint && request.method === "POST") {
       await this.beforeCreate();
       const metadata = await request.json();
-      if (typeof metadata.filename !== "string" || metadata.type !== "video" ||
+      if (typeof metadata.filename !== "string" || !["audio","video"].includes(metadata.type) ||
           !Number.isSafeInteger(metadata.total_size) || metadata.total_size < 1 || metadata.total_size > 10_737_418_240)
         return new Response(null,{status:400});
       const serial = this.sessions.length + 1;

@@ -1,6 +1,6 @@
 import { libraryName, RecordingLibrary } from "./services/recording-library.js";
 import { evidenceKind } from "./domain/engine-receipts.js";
-import { knownIndexExpiries, readScratchReceipts } from "./adapters/twelvelabs-receipts.js";
+import { knownIndexExpiries, pendingMultipartCount, readScratchReceipts } from "./adapters/twelvelabs-receipts.js";
 import { checkDirectUpload, checkGeminiUploadSize, checkReceiptAccess, checkRoles, DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, disclosure, enginePlan, fallbackMessage, usesTwelveLabs } from "./domain/engine-plan.js";
 import { rangeFields } from "./domain/range-fields.js";
 import { rangeUsage } from "./domain/range-clock.js";
@@ -167,7 +167,7 @@ program
           retention:resolveRetention({},applicationSetting("FRAME_OF_MIND_UPLOAD_RETENTION")),available:key.present,twelveAvailable:twelve.present,preview:true});
     const scan = await readScratchReceipts();
     const {readable,path} = scan;
-    const pendingMultipart = scan.readable ? scan.records.filter(row=>row.receipt.reason === "multipart-unfinished").length : null;
+    const pendingMultipart = scan.readable ? pendingMultipartCount(scan.records) : null;
     const scratchReceipts = {readable,path,pendingMultipart};
     const largeRecordingMode = flags.forbidTwelvelabsMultipart ? "forbidden" : "multipart";
     const keptRows = scan.readable ? scan.records.filter(row=>row.receipt.retention==="keep") : undefined;
@@ -307,9 +307,10 @@ function checkedLibraryName(name:string) {
   return name;
 }
 libraryCommands.command("add").argument("<files...>").requiredOption("--library <name>").option("--json").option("--index-wait-seconds <n>")
-  .action(async(files:string[],flags:{library:string;json?:boolean;indexWaitSeconds?:string})=>{
+  .option("--forbid-twelvelabs-multipart","Forbid sending large recordings in pieces")
+  .action(async(files:string[],flags:{library:string;json?:boolean;indexWaitSeconds?:string;forbidTwelvelabsMultipart?:boolean})=>{
     const name = checkedLibraryName(flags.library);
-    const entries = await (await cliLibrary(false,flags.indexWaitSeconds)).add(name,files);
+    const entries = await (await cliLibrary(false,flags.indexWaitSeconds)).add(name,files,flags.forbidTwelvelabsMultipart);
     if (flags.json) writeDocument({entries});
     else for (const entry of entries) process.stdout.write(entry.receiptId+" "+entry.state+"\n");
   });
@@ -319,6 +320,7 @@ libraryCommands.command("list").option("--local","List last known state without 
     if (flags.json) writeDocument(listing);
     else {
       process.stdout.write("Library content "+listing.retention+"."+(listing.lastKnown ? " Last known state." : "")+"\n");
+      process.stdout.write("Unfinished multipart receipts: "+listing.pendingMultipart+".\n");
       for (const row of listing.entries) process.stdout.write([row.receiptId,row.library,row.state,row.entryState,row.sourceState,row.indexExpiresAt].filter(Boolean).join(" ")+"\n");
     }
   });
