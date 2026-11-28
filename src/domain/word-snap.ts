@@ -58,7 +58,7 @@ export function compareWord(result: SnapResult, edge: Edge, soundMs: number | un
 
   const isLatest = latest.pass === word.pass && latest.basis === "word" && latest.at === word.at &&
     latest.precisionMs === word.precisionMs && latest.by.engine === word.by.engine && latest.by.model === word.by.model;
-  const guided = isLatest && (result.status === "no-boundary" || (result.status === "snapped" && !result.noisy)) ? context.searchFromWord?.() : undefined;
+  const guided = isLatest && result.status === "no-boundary" ? context.searchFromWord?.() : undefined;
   const measurement = guided?.result ?? result;
   const measuredMs = guided?.ms ?? soundMs;
   if (measurement.status === "snapped" && measuredMs !== undefined) {
