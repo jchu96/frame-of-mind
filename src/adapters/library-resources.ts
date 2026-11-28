@@ -13,7 +13,6 @@ export const entryPath = (r:CopyReceipt) => "/indexes/"+r.indexId+"/indexed-asse
 export function indexEntryState(status:unknown):"ready"|"failed"|"indexing"|"unknown" {
   switch (status) {
     case "ready": return "ready";
-    case "failed": return "failed";
     case "pending":
     case "queued":
     case "indexing":
