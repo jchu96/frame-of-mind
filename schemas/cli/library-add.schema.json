@@ -1,0 +1,94 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "schemaVersion"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    }
+  },
+  "if": {
+    "required": [
+      "error"
+    ]
+  },
+  "then": {
+    "properties": {
+      "error": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ]
+      }
+    }
+  },
+  "else": {
+    "required": [
+      "entries"
+    ],
+    "properties": {
+      "entries": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "receiptId",
+            "library",
+            "createdAt",
+            "state",
+            "accountScope",
+            "recording",
+            "owned",
+            "retention",
+            "entryState",
+            "sourceState"
+          ],
+          "properties": {
+            "receiptId": {
+              "type": "string"
+            },
+            "retention": {
+              "const": "keep"
+            },
+            "owned": {
+              "type": "boolean"
+            },
+            "state": {
+              "enum": [
+                "kept",
+                "pending",
+                "unconfirmed",
+                "deleted"
+              ]
+            },
+            "entryState": {
+              "enum": [
+                "unknown",
+                "indexing",
+                "ready",
+                "absent",
+                "expired"
+              ]
+            },
+            "sourceState": {
+              "enum": [
+                "unknown",
+                "present",
+                "absent"
+              ]
+            },
+            "indexExpiresAt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

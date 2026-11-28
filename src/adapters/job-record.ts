@@ -60,7 +60,7 @@ function syncDirectory(path: string) {
 
 // SQLite supplies an OS-released, cross-process lease. The empty database
 // contains no records. The JSON file is the authority on every read.
-function lease(path: string, wait: boolean) {
+export function lease(path: string, wait: boolean) {
   try { closeSync(openSync(path, "wx", 0o600)); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   if (plainFile(path).size !== 0 || ["-wal", "-shm", "-journal"].some(s => existsSync(path + s))) conflict();

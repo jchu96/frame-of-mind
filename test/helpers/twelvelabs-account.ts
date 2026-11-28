@@ -4,10 +4,23 @@ export class TwelveLabsAccount {
   readonly assets = new Set(["ffffffffffffffffffffffff"]);
   readonly assetOperations = new Map<string,string|undefined>();
   readonly tasks = new Map<string, Record<string, unknown>>();
-  readonly requests: {method:string; path:string; body:string; operation?:string}[] = [];
+  readonly requests: {method:string; path:string; url:string; body:string; operation?:string}[] = [];
   readonly creates: string[] = [];
+  readonly indexes = new Map<string, { _id:string; index_name:string; expires_at:string|null; models:unknown[] }>();
+  readonly entries = new Map<string, { _id:string; asset_id:string; index_id:string; user_metadata:unknown }>();
+  readonly entryCreates:string[] = [];
+  indexing = false;
+  indexExpiresAt:string|null = null;
+  searchRows = (video_id:string):unknown[] => [{video_id,rank:1,start:4,end:13,transcription:"SPOKEN_FIXTURE_MARKER"}];
+  placement:{start:number;end:number}|null = {start:125,end:275};
+  refinement={start:{at:126,precisionMs:200},end:{at:274,precisionMs:200}};
+  expireIndexes() {
+    this.indexes.clear();
+    this.entries.clear();
+  }
   lost = false;
   denyDeletion = false;
+  sourceStillVisible = false;
   entityLinked = false;
   storeLinked = false;
   ambiguousPage = false;
@@ -36,10 +49,10 @@ export class TwelveLabsAccount {
     const path = new URL(request.url).pathname.replace(/^\/v1\.3/, "");
     const method = request.method;
     const form = request.headers.get("content-type")?.startsWith("multipart/") ? await request.formData() : undefined;
-    const body = form ? "" : await request.text();
+    const body = form ? JSON.stringify([...form].map(([name,value])=>[name,typeof value === "string" ? value : value.name])) : await request.text();
     const metadata = form?.get("user_metadata");
     const operation = typeof metadata === "string" ? JSON.parse(metadata).operationId : request.headers.get("Idempotency-Key") ?? undefined;
-    this.requests.push({method,path,body,operation});
+    this.requests.push({method,path,url:request.url,body,operation});
     this.onRequest();
     if (request.headers.get("x-api-key") !== "synthetic-twelve") return Response.json({}, {status:401});
     if (method === "POST" && path === "/assets") {
@@ -52,6 +65,49 @@ export class TwelveLabsAccount {
       return Response.json({_id:id,status:"processing"}, {status:201});
     }
     const page = (data:unknown[]) => Response.json({data,page_info:{page:1,total_page:this.ambiguousPage ? 2 : 1,total_results:data.length}});
+    if (path === "/indexes") {
+      if (method === "GET") {
+        const name = new URL(request.url).searchParams.get("index_name");
+        return page([...this.indexes.values()].filter(index=>!name || index.index_name === name));
+      }
+      if (method === "POST") {
+        const {index_name,models} = JSON.parse(body);
+        const _id = (1000+this.indexes.size).toString(16).padStart(24,"0");
+        this.indexes.set(_id,{_id,index_name,models,expires_at:this.indexExpiresAt});
+        return Response.json({_id},{status:201});
+      }
+    }
+    const [,group,indexId,collection,entryId] = path.split("/");
+    if (group === "indexes" && indexId) {
+      const index = this.indexes.get(indexId);
+      if (!index) return Response.json({code:"index_not_exists"},{status:404});
+      if (!collection && method === "GET") return Response.json(index);
+      if (collection === "indexed-assets") {
+        if (!entryId && method === "POST") {
+          const params = JSON.parse(body);
+          if (!this.assets.has(params.asset_id)) return Response.json({}, {status:404});
+          const _id = (2000+this.entryCreates.length).toString(16).padStart(24,"0");
+          this.entryCreates.push(_id);
+          this.entries.set(_id,{_id,index_id:indexId,asset_id:params.asset_id,user_metadata:params.user_metadata});
+          return Response.json({_id,asset_id:params.asset_id},{status:202});
+        }
+        if (!entryId && method === "GET") return page([...this.entries.values()].filter(entry=>entry.index_id===indexId));
+        const entry = this.entries.get(entryId!);
+        if (!entry || entry.index_id !== indexId) return Response.json({}, {status:404});
+        if (method === "GET") return Response.json({...entry,status:this.indexing ? "indexing" : "ready"});
+        if (method === "DELETE") {
+          if (this.denyDeletion) return Response.json({}, {status:403});
+          this.entries.delete(entry._id);
+          return new Response(null,{status:200});
+        }
+      }
+    }
+    if (method === "POST" && path === "/search") {
+      const index = String(form?.get("index_id"));
+      if (!this.indexes.has(index)) return Response.json({}, {status:404});
+      const rows = [...this.entries.values()].filter(entry=>entry.index_id===index).flatMap(entry=>this.searchRows(entry._id));
+      return Response.json({data:rows,page_info:{total_results:rows.length}});
+    }
     if (method === "GET" && path === "/assets") return page(Array.from(this.assets,_id=>({_id})));
     if (method === "GET" && path === "/knowledge-stores") {
       const source = new URL(request.url).searchParams.get("asset_id");
@@ -64,14 +120,15 @@ export class TwelveLabsAccount {
       if (method === "GET" && links) {
         if (this.unreadableLinks) return Response.json({}, {status:403});
         if (!["entities","indexed-assets"].includes(links)) return Response.json({}, {status:404});
+        if (links === "indexed-assets") return page([...this.entries.values()].filter(e=>e.asset_id===id).map(e=>({_id:e._id,index:{_id:e.index_id,name:this.indexes.get(e.index_id)?.index_name}})));
         return page(links === "entities" && this.entityLinked ? [{_id:"foreign-entity"}] : []);
       }
       if (method === "GET") return Response.json({_id:id,user_metadata:{operationId:this.wrongOwner ? "unrelated" : this.assetOperations.get(id)},status:this.queued ? "processing" : "ready"});
       if (method === "DELETE") {
         if (this.denyDeletion) return Response.json({}, {status:403});
-        if (this.linked && new URL(request.url).searchParams.get("force") !== "true")
+        if ((this.linked || [...this.entries.values()].some(entry=>entry.asset_id===id)) && new URL(request.url).searchParams.get("force") !== "true")
           return Response.json({code:"asset_has_linked_resources"}, {status:409});
-        this.assets.delete(id);
+        if (!this.sourceStillVisible) this.assets.delete(id);
         return new Response(null, {status:200});
       }
     }
@@ -98,7 +155,7 @@ export class TwelveLabsAccount {
       const segments = def?.fields.some(f=>f.type==="time_array") ? [{start_time:1,end_time:5,metadata:{
         lines:[{start_time:1,end_time:2,line:"First."},{start_time:3,end_time:5,line:"Next."}]}}] : this.segments;
       return Response.json({task_id:taskId,custom_id:task.custom_id,status:this.queued ? "processing" : "ready",
-        result:{data:JSON.stringify(def ? {[def.id]:this.empty ? [] : segments,...(this.malformedGroup && {incomplete:null})} : verdict)},
+        result:{data:JSON.stringify(def ? {[def.id]:this.empty ? [] : segments,...(this.malformedGroup && {incomplete:null})} : JSON.stringify(task.response_format).includes("precisionMs") ? this.refinement : {...verdict,...(JSON.stringify(task.response_format).includes("placement") && {placement:this.placement})})},
         ...(this.partial && def && {error:{message:"The result may be incomplete."}})});
     }
     if (path === "/analyze" && method === "POST") {

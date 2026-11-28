@@ -15,7 +15,7 @@
         "planned":{"$ref":"#/definitions/nullableRoute"},"used":{"$ref":"#/definitions/nullableRoute"},
         "expected":{"$ref":"#/definitions/nullableRoute"},"reason":{"enum":[null,"index-timeout","quota","media-limit","rate-limit","network","request-timeout","key-refused","invalid-reply","local-media-unavailable","receipts-unreadable"]},
         "graderToldClaim":{"type":"boolean"},"receiptIds":{"type":"array","items":{"type":"string"}},
-        "retention":{"type":"object","required":["gemini","twelvelabs"],"properties":{"gemini":{"enum":["provider","run",null]},"twelvelabs":{"enum":["run",null]}}}
+        "retention":{"type":"object","required":["gemini","twelvelabs"],"properties":{"gemini":{"enum":["provider","run",null]},"twelvelabs":{"enum":["run","keep",null]}}}
       }
     },
     "frameTiming": {
@@ -76,7 +76,8 @@
         "if":{"properties":{"role":{"const":"cleanup"}}},
         "then":{"required":["bytes","copies"],"properties":{"engine":{"const":"twelvelabs"},"model":{"type":"null"},"material":{"const":"none"},"bytes":{"const":0},"sentExtent":{"type":"null"},"inferenceWindow":{"type":"null"},"copies":{"type":"integer","minimum":0}}}
       }},
-      "library":{"type":"array","items":{"type":"object","required":["receiptId","runId","operationId","accountScope","state","owned"],"properties":{"state":{"enum":["pending","unconfirmed","deleted"]},"owned":{"const":true}}}},
+      "library":{"type":"array","items":{"type":"object","required":["receiptId","runId","operationId","accountScope","state","owned"],"properties":{"state":{"enum":["kept","pending","unconfirmed","deleted"]},"owned":{"type":"boolean"}}}},
+      "search":{"type":"object","required":["queries","windows","omittedByLimit"],"properties":{"queries":{"type":"array","items":{"type":"object","required":["ordinal","budget","evidenceKinds","returned","kept","gradedWindows"]}},"windows":{"type":"array"},"omittedByLimit":{"type":"integer","minimum":0}}},
       "indexWait":{"type":"object","required":["limitSeconds","elapsedMs"],"properties":{"limitSeconds":{"type":"integer","minimum":1},"elapsedMs":{"type":"integer","minimum":0}}},
       "retention": {"enum": ["provider", "run"]},
       "tokens": {

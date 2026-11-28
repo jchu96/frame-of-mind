@@ -5,7 +5,7 @@ Semantic Versioning.
 
 ## [Unreleased]
 
-- Analyze one recording with either Gemini or Twelve Labs in either role. Preview the recipients and retention, withhold the claim when needed, and read partial coverage and cleanup receipts in the result. Gemini uses the released first-pass request and reply schema at both depths. Its second-pass request also matches the release when the grader receives the claim. Frame of Mind fills the Gemini proposal fields locally. Twelve Labs still receives typed segment definitions. Named libraries, search and whole-shoot analysis do not exist yet.
+- Analyze one recording with either Gemini or Twelve Labs in either role. Preview the recipients and retention, withhold the claim when needed, and read partial coverage and cleanup receipts in the result. Gemini uses the released first-pass request and reply schema at both depths. Its second-pass request also matches the release when the grader receives the claim. Frame of Mind fills the Gemini proposal fields locally. Twelve Labs still receives typed segment definitions. Named libraries now support add, list, delete and phrase search on one recording. The grader places search hits before local measurement. Whole-shoot analysis does not exist yet.
 
 ## [0.6.9] - 2026-11-28
 

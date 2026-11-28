@@ -6,11 +6,13 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { readAccountHome } from "../cli-launch.js";
 import { userSettingsPath } from "../key-command-settings.js";
+import { removeKept } from "./library-resources.js";
+import { lease } from "./job-record.js";
 import { trustedDirectory } from "./job-path.js";
 import { copyReceipt, remoteId, type CleanupCall, type CopyReceipt } from "../domain/engine-receipts.js";
 import { ContractError } from "../domain/contract-error.js";
 
-const saved = z.strictObject({receipt:copyReceipt, pid:z.int().positive().nullable(), host:z.string()});
+const saved = z.strictObject({localPath:z.string().optional(),receipt:copyReceipt.refine(r=>r.owned && (r.retention === "keep" ? r.operation === "index" && !!r.library && !!r.recording && r.retentionSource === "named-library" : r.operation !== "index" && !r.library && r.retentionSource === "default")), pid:z.int().positive().nullable(), host:z.string()});
 type Saved = z.infer<typeof saved>;
 export type ReadableReceipts = {readable:true; path:string; records:Saved[]};
 type ReceiptScan = ReadableReceipts | {readable:false; path:string|null};
@@ -45,7 +47,7 @@ async function privateDir(dir:string, create:boolean) {
   return true;
 }
 
-async function pendingRecords(directory:string) {
+async function pendingRecords(directory:string, includeDeleted=false) {
   const found:Saved[] = [];
   for (const file of await readdir(directory)) {
     if (!/^[a-f0-9-]{36}\.json$/.test(file)) continue;
@@ -57,41 +59,56 @@ async function pendingRecords(directory:string) {
       if (!info.isFile() || info.size > 16_384 || info.nlink !== 1 || (process.geteuid && (info.uid !== process.geteuid() || !(info.mode & 0o400) || (info.mode & 0o077)))) throw new Error("Unsafe receipt file.");
       const row = saved.parse(JSON.parse(await handle.readFile("utf8")));
       if (row.receipt.receiptId+".json" !== file) throw new Error("Mismatched receipt identity.");
-      if (row.receipt.state !== "deleted") found.push(row);
+      if (includeDeleted || row.receipt.state !== "deleted") found.push(row);
     } finally { await handle.close(); }
   }
   return found;
 }
 
-export async function readScratchReceipts(directory?:string, create=false):Promise<ReceiptScan> {
+export async function readScratchReceipts(directory?:string, create=false, includeDeleted=false):Promise<ReceiptScan> {
   try {
     directory ??= receiptDirectory();
     const exists = await privateDir(directory,create);
-    return {readable:true, path:directory, records:exists ? await pendingRecords(directory) : []};
+    return {readable:true, path:directory, records:exists ? await pendingRecords(directory,includeDeleted) : []};
   } catch {
     return {readable:false, path:directory ?? null};
   }
 }
 
+function accountScope(key:string) {
+  return createHash("sha256").update("twelvelabs account\0").update(key).digest("hex");
+}
+
+export function knownIndexExpiries(scan:ReceiptScan|undefined, name:string|undefined, key:string|undefined):string[] {
+  if (!name || !key || !scan?.readable) return [];
+  const scope = accountScope(key);
+  const dates = scan.records.map(row=>row.receipt).flatMap(row=>
+    row.accountScope===scope && row.library===name && row.retention==="keep" && row.indexExpiresAt ? [row.indexExpiresAt] : []);
+  return [...new Set(dates)].sort();
+}
+
 export class ScratchReceipts {
   readonly copies:CopyReceipt[] = [];
   readonly accountScope:string;
-  private readonly directory:string;
+  readonly directory:string;
+  private readonly paths = new Map<string,string>();
+  private readonly pendingKept:CopyReceipt[];
   private readonly retryGroups:CopyReceipt[][];
   private readonly unresolved = new Set<string>();
 
   constructor(ledger:ReadableReceipts, key:string, private readonly runId:string, private readonly now:()=>string) {
-    this.accountScope = createHash("sha256").update("twelvelabs account\0").update(key).digest("hex");
+    this.accountScope = accountScope(key);
     this.directory = ledger.path;
+    this.pendingKept=ledger.records.map(row=>row.receipt).filter(r=>r.retention==="keep" && r.step==="delete" && r.owned && r.accountScope===this.accountScope && r.state!=="deleted");
     this.retryGroups = this.recoverable(ledger.records);
   }
-  private async write(receipt:CopyReceipt, active:boolean, signal?:AbortSignal) {
+  async write(receipt:CopyReceipt, active:boolean, signal?:AbortSignal) {
     const path = join(this.directory,receipt.receiptId+".json");
     const tmp = join(this.directory,"."+randomUUID());
     try {
       const handle = await open(tmp,"wx",0o600);
       try {
-        await handle.writeFile(JSON.stringify({receipt, pid:active ? process.pid : null, host:hostname()}));
+        await handle.writeFile(JSON.stringify({receipt,localPath:this.paths.get(receipt.receiptId), pid:active ? process.pid : null, host:hostname()}));
         await handle.sync();
       } finally { await handle.close(); }
       signal?.throwIfAborted();
@@ -106,7 +123,7 @@ export class ScratchReceipts {
     const groups = new Map<string,Saved[]>();
     for (const row of records) {
       const receipt = row.receipt;
-      if (receipt.accountScope !== this.accountScope) continue;
+      if (receipt.accountScope !== this.accountScope || receipt.retention === "keep") continue;
       if (receipt.state === "unconfirmed") this.unresolved.add(receipt.operation+"-"+receipt.sentSha256);
       const group = groups.get(receipt.runId) ?? [];
       group.push(row);
@@ -117,6 +134,30 @@ export class ScratchReceipts {
       if (!pid) return false;
       try { process.kill(pid,0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== "ESRCH"; }
     })).map(group=>group.map(row=>row.receipt));
+  }
+
+  async withLibrary<T>(name:string, work:(copies:CopyReceipt[])=>Promise<T>) {
+    const id = createHash("sha256").update(this.accountScope).update("\0").update(name).digest("hex");
+    const lock = lease(join(this.directory,"library-"+id+".lock"),false);
+    if (!lock) throw new ContractError("PROVIDER_UNREACHABLE","Another operation is updating this library.",{engine:"twelvelabs",phase:"index",reason:"network"});
+    try {
+      const scan = await readScratchReceipts(this.directory);
+      if (!scan.readable) throw new ContractError("CAPABILITY_MISSING","Private receipts are unreadable.",{engine:"twelvelabs",phase:"prepare",sent:false,reason:"receipts-unreadable"});
+      const rows = scan.records.filter(row=>row.receipt.retention==="keep" && row.receipt.library===name && row.receipt.accountScope===this.accountScope);
+      for (const row of rows) if (row.localPath) this.paths.set(row.receipt.receiptId,row.localPath);
+      return await work(rows.map(row=>row.receipt));
+    } finally { lock.close(); }
+  }
+
+  async keepIntent(source:Source, name:string, model:string, recording:NonNullable<CopyReceipt["recording"]>, localPath:string) {
+    const time = this.now();
+    const receipt:CopyReceipt = {...source,receiptId:randomUUID(),operationId:randomUUID(),runId:this.runId,engine:"twelvelabs",operation:"index",
+      accountScope:this.accountScope,library:name,model,recording,owned:true,retention:"keep",retentionSource:"named-library",
+      createdAt:time,checkedAt:time,deletedAt:null,state:"unconfirmed",step:"index-intent",reason:"creation-unknown",entryState:"unknown",sourceState:"unknown"};
+    this.paths.set(receipt.receiptId,localPath);
+    await this.write(receipt,false);
+    this.copies.push(receipt);
+    return receipt;
   }
 
   static async retryAtStart(
@@ -135,14 +176,29 @@ export class ScratchReceipts {
       signal.throwIfAborted();
       if (!account) return;
       const groups = account.catalog.retryGroups;
-      call.copies = groups.flat().filter(r=>r.assetId || r.taskId).length;
+      const kept = account.catalog.pendingKept;
+      call.copies = groups.flat().filter(r=>r.assetId || r.taskId).length + kept.length;
       if (!call.copies) return;
-      await tell(`Retrying deletion of ${call.copies} Twelve Labs scratch ${call.copies === 1 ? "copy" : "copies"}. No material is sent.`);
+      await tell(`Retrying deletion of ${call.copies} Twelve Labs ${kept.length ? "receipted" : "scratch"} ${call.copies === 1 ? "copy" : "copies"}. No material is sent.`);
       const request:Request = (path,init) => {
         signal.throwIfAborted();
         contacted = true;
         return account.request(path,{...init,signal});
       };
+      for (const pending of kept) {
+        signal.throwIfAborted();
+        await account.catalog.withLibrary(pending.library!,async rows=>{
+          signal.throwIfAborted();
+          const row=rows.find(r=>r.receiptId===pending.receiptId && r.owned && r.step==="delete");
+          if (!row) return;
+          row.reason=await removeKept(row,request,now());
+          signal.throwIfAborted();
+          row.checkedAt=now();
+          if (row.reason===null) { row.state="deleted"; row.deletedAt=row.checkedAt; }
+          await account.catalog.write(row,false,signal);
+          if (!row.reason) confirmed++;
+        });
+      }
       for (const group of groups) {
         await account.catalog.cleanup(group,request,{signal,confirmed:()=>{confirmed++;}});
       }
@@ -244,5 +300,5 @@ export class ScratchReceipts {
     if (!result.ok) return result.status === 409 ? receipt.assetId ? "linked" : "task-pending" : "delete-refused";
     return (await request(path)).status === 404 ? null : "unconfirmed-deletion";
   }
-  async finish(request:Request) { await this.cleanup(this.copies, request); }
+  async finish(request:Request) { await this.cleanup(this.copies.filter(r=>r.retention==="run" && r.owned), request); }
 }

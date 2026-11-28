@@ -1,4 +1,6 @@
-import { readScratchReceipts } from "./adapters/twelvelabs-receipts.js";
+import { libraryName, RecordingLibrary } from "./services/recording-library.js";
+import { evidenceKind } from "./domain/engine-receipts.js";
+import { knownIndexExpiries, readScratchReceipts } from "./adapters/twelvelabs-receipts.js";
 import { checkDirectUpload, checkReceiptAccess, checkRoles, DIRECT_UPLOAD_BYTES, disclosure, enginePlan, fallbackMessage, usesTwelveLabs } from "./domain/engine-plan.js";
 import { rangeFields } from "./domain/range-fields.js";
 import { rangeUsage } from "./domain/range-clock.js";
@@ -106,6 +108,7 @@ export interface AnalyzeCliFlags {
   candidates?: string;
   proposer?: string;
   grader?: string;
+  library?:string; query?:string[]; searchEvidence?:string; tighten?:"search-hits";
   withholdGraderClaim?: boolean;
   indexWaitSeconds?: string;
   twelveLabsShape?: "flat" | "lines";
@@ -158,7 +161,11 @@ program
     const settingsPath = config.settingsPath();
     const preview = enginePlan({file:false,model:applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL,
           retention:resolveRetention({},applicationSetting("FRAME_OF_MIND_UPLOAD_RETENTION")),available:key.present,twelveAvailable:twelve.present,preview:true});
-    const {readable,path} = await readScratchReceipts();
+    const scan = await readScratchReceipts();
+    const {readable,path} = scan;
+    const keptRows = scan.readable ? scan.records.filter(row=>row.receipt.retention==="keep") : undefined;
+    const count = (state:string)=>keptRows ? keptRows.filter(row=>row.receipt.state===state).length : null;
+    const catalog = {path,lastKnown:true,kept:count("kept"),pending:count("pending"),unconfirmed:count("unconfirmed")};
     const scratchReceipts = {readable,path};
     checkReceiptAccess(preview,scratchReceipts);
     const receiptBlock = anyKey && !preview.expected;
@@ -182,7 +189,7 @@ program
       writeDocument({
         ok: !receiptBlock && checks.every(check => !check.required || check.ok), checks, commands: media.commands.map(({ command: name, capabilities }) => ({ name, capabilities })), leftovers,
         roots: { mode: "none", file: null },
-        enginePlan:preview, scratchReceipts, keys:{gemini:key,twelvelabs:twelve},
+        enginePlan:preview, catalog, scratchReceipts, keys:{gemini:key,twelvelabs:twelve},
         key, settingsPath, artifactRoot: resolve(defaultOutputRoot()), toolVersion: VERSION,
         commit: RELEASE_COMMIT,
         cliSha256: IS_RELEASE_BUNDLE ? createHash("sha256").update(await readFile(new URL(import.meta.url))).digest("hex") : null,
@@ -282,6 +289,37 @@ program.command("calibrate")
     else process.stdout.write(`model clip clock: ${result.result}; tokens: ${tokens ?? "unknown"}\n`);
   });
 
+const libraryCommands = program.command("library").description("Manage recordings kept at Twelve Labs");
+async function cliLibrary(local=false,wait?:string) {
+  const limit = wait === undefined ? undefined : parseQueueWait(wait);
+  const key = local ? undefined : await cliSettings().providerKey("twelvelabs");
+  return new RecordingLibrary({key:key || undefined,indexWaitSeconds:limit,tell:async line=>{process.stderr.write(line+"\n")}});
+}
+function checkedLibraryName(name:string) {
+  if (!libraryName.safeParse(name).success) throw new UsageError("invalid-library","Use a library name of 1 to 100 letters, numbers, spaces, dots, dashes or underscores.");
+  return name;
+}
+libraryCommands.command("add").argument("<files...>").requiredOption("--library <name>").option("--json").option("--index-wait-seconds <n>")
+  .action(async(files:string[],flags:{library:string;json?:boolean;indexWaitSeconds?:string})=>{
+    const name = checkedLibraryName(flags.library);
+    const entries = await (await cliLibrary(false,flags.indexWaitSeconds)).add(name,files);
+    if (flags.json) writeDocument({entries});
+    else for (const entry of entries) process.stdout.write(entry.receiptId+" "+entry.state+"\n");
+  });
+libraryCommands.command("list").option("--local","List last known state without contacting Twelve Labs").option("--json")
+  .action(async(flags:{local?:boolean;json?:boolean})=>{
+    const listing=await (await cliLibrary(flags.local)).list(!!flags.local);
+    if (flags.json) writeDocument(listing);
+    else {
+      process.stdout.write("Library content "+listing.retention+"."+(listing.lastKnown ? " Last known state." : "")+"\n");
+      for (const row of listing.entries) process.stdout.write([row.receiptId,row.library,row.state,row.entryState,row.sourceState,row.indexExpiresAt].filter(Boolean).join(" ")+"\n");
+    }
+  });
+libraryCommands.command("delete").argument("<receipt>").option("--json").action(async(id:string,flags:{json?:boolean})=>{
+  const row=await (await cliLibrary()).delete(id);
+  if (flags.json) writeDocument(row.state==="deleted" ? {receiptId:id,state:row.state} : row);
+  else process.stdout.write([id,row.state,row.reason,row.indexedAssetId,row.assetId].filter(Boolean).join(" ")+"\n");
+});
 program
   .command("analyze")
   .description("Analyze one video with optional Bluedot, Granola, or local context.")
@@ -313,6 +351,10 @@ program
   .option("--proposer <engine>", "Engine that proposes candidate moments (gemini or twelvelabs)")
   .option("--grader <engine>", "Engine that grades candidate windows (gemini or twelvelabs)")
   .option("--withhold-grader-claim", "Grade each window without the proposal claim")
+  .option("--library <name>", "Keep recordings in this named Twelve Labs library")
+  .option("--query <phrase>", "Search phrase (repeatable)", (v:string,prev:string[]|undefined)=>[...(prev ?? []),v])
+  .option("--search-evidence <kinds>", "Comma-separated picture, sound or words")
+  .addOption(new Option("--tighten <type>", "Use an extra proposer pass on search hits").choices(["search-hits"]))
   .option("--index-wait-seconds <n>", "Maximum Twelve Labs queue wait in seconds")
   .addOption(new Option("--twelve-labs-shape <shape>", "Pegasus proposal structure").choices(["flat","lines"]))
   .option("--dry-run", "Preview the analysis route without a provider request")
@@ -365,7 +407,7 @@ program
             throw new CliError("KEY_MISSING","Set the selected engine key before analysis.",{engine});
         }
         analyzeOptions = await buildAnalyzeOptions(meetingId, {...flags,dryRun:true}, undefined,loaded);
-        const plan = enginePlan({...flags,file:flags.candidates !== undefined, recipe:analyzeOptions.recipe.engines,
+        const plan = enginePlan({...flags,search:!!flags.library && !!(flags.query ?? analyzeOptions.recipe.searchQueries)?.length,file:flags.candidates !== undefined, recipe:analyzeOptions.recipe.engines,
           model:analyzeOptions.model ?? (applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL),
           retention:analyzeOptions.retention!,available:gemini.present,twelveAvailable:twelve.present,preview:true});
         if (flags.dryRun) {
@@ -404,7 +446,8 @@ program
           else analyzeOptions.twelvelabsKey = value;
         }
         analyzeOptions.retryArgv = program.args[0] === "analyze" ? program.args : process.argv.slice(2);
-        for (const line of disclosure(plan,analyzeOptions.recipe.twelveLabsSegments)) process.stderr.write(line+"\n");
+        const expiries = analyzeOptions.library ? knownIndexExpiries(await readScratchReceipts(),analyzeOptions.library,analyzeOptions.twelvelabsKey) : [];
+        for (const line of disclosure(plan,analyzeOptions.recipe.twelveLabsSegments,expiries,!!analyzeOptions.tighten)) process.stderr.write(line+"\n");
         const cancellation = new AbortController();
         const cancel = () => cancellation.abort();
         // @types/bun 1.4.0 drops Node's signal overloads from process.on/off;
@@ -478,7 +521,7 @@ program
           const tokens = measuredTotal(result.manifest.tokenUsage);
           writeDocument({
             ...rangeFields.strip().parse(result.manifest),
-            enginePlan:result.manifest.enginePlan, engineCalls:result.manifest.engineCalls, library:result.manifest.library,indexWait:result.manifest.indexWait,
+            enginePlan:result.manifest.enginePlan, engineCalls:result.manifest.engineCalls, search:result.manifest.search,library:result.manifest.library,indexWait:result.manifest.indexWait,
             runFolder: resolve(result.directory),
             retention: analyzeOptions.retention,
             ...(tokens && { tokens }),
@@ -513,6 +556,7 @@ program
           throw new CliError(faultCode(error), "Analysis failed.", {
             ...(error instanceof CliError && error.details), runFolder: resolve(failureFolder),
             ...(failedRun?.enginePlan && {enginePlan:failedRun.enginePlan,engineCalls:failedRun.engineCalls}),
+            ...(failedRun?.search && {search:failedRun.search}),
             ...(failedRun?.library && {library:failedRun.library,indexWait:failedRun.indexWait}),
           });
         }
@@ -552,6 +596,11 @@ export function printAnalysisSummary(result: AnalyzeResult, stream: NodeJS.Writa
   }
 }
 
+function parseSearchEvidence(value:string) {
+  const parsed=z.array(evidenceKind).nonempty().safeParse(value.split(","));
+  if (!parsed.success) throw new UsageError("invalid-search-evidence","Use picture, sound or words.");
+  return [...new Set(parsed.data)];
+}
 function parseQueueWait(text: string) {
   const n = Number(text);
   if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(n)) throw new UsageError("invalid-index-wait","Queue wait must be a positive integer.");
@@ -656,6 +705,10 @@ export async function buildAnalyzeOptions(
     recipeSha256: recipeResult.sha256,
     recipeRevision: recipeResult.revision,
     apiKey: apiKey ?? "",
+    ...(flags.library!==undefined && {library:checkedLibraryName(flags.library)}),
+    ...(flags.query && {query:flags.query}),
+    ...(flags.searchEvidence!==undefined && {searchEvidence:parseSearchEvidence(flags.searchEvidence)}),
+    ...(flags.tighten && {tighten:flags.tighten}),
     ...(flags.withholdGraderClaim && {withholdGraderClaim:true}),
     ...(flags.indexWaitSeconds !== undefined && {indexWaitSeconds:parseQueueWait(flags.indexWaitSeconds)}),
     ...(flags.twelveLabsShape && {twelveLabsShape:flags.twelveLabsShape}),

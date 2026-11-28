@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "schemaVersion"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    }
+  },
+  "if": {
+    "required": [
+      "error"
+    ]
+  },
+  "then": {
+    "properties": {
+      "error": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ]
+      }
+    }
+  },
+  "else": {
+    "required": [
+      "receiptId",
+      "state"
+    ],
+    "properties": {
+      "receiptId": {
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "deleted",
+          "pending",
+          "unconfirmed"
+        ]
+      }
+    }
+  }
+}
