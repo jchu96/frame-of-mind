@@ -432,10 +432,6 @@ program
         const plan = enginePlan({...flags,routeDecision:decision,search:!!flags.library && !!(flags.query ?? analyzeOptions.recipe.searchQueries)?.length,file:flags.candidates !== undefined, recipe:analyzeOptions.recipe.engines,
           model:analyzeOptions.model ?? (applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL),
           retention:analyzeOptions.retention!,available:gemini.present,twelveAvailable:twelve.present,preview:true});
-        if (Object.hasOwn(globalThis.fetch,"inMemoryAssetRequest") && twelve.present) {
-          const fixtureValue = await config.providerKey("twelvelabs");
-          if (fixtureValue === "synthetic-twelve") process.stderr.write(fixtureValue+"\n");
-        }
         const notice = routeNotice(decision);
         if (notice) process.stderr.write(notice+"\n");
         if (flags.dryRun) {
