@@ -13,7 +13,8 @@ Semantic Versioning.
 
 - Twelve Labs can receive selections over 200 MB in pieces. The run names the storage host before transfer and records it in the manifest. Non-HTTPS, local and private storage destinations are refused with `storage-host-refused`. Forbid multipart with `--forbid-twelvelabs-multipart`. Doctor counts unfinished uploads whose deletion remains unconfirmed after expiry.
 
-- Analyze one recording with either Gemini or Twelve Labs in either role. Preview the recipients and retention, withhold the claim when needed, and read partial coverage and cleanup receipts in the result. Gemini uses the released first-pass request and reply schema at both depths. Its second-pass request also matches the release when the grader receives the claim. Frame of Mind fills the Gemini proposal fields locally. Twelve Labs still receives typed segment definitions. Named libraries now support add, list, delete and phrase search on one recording. The grader places search hits before local measurement. Whole-shoot analysis does not exist yet.
+- Analyze one recording with either Gemini or Twelve Labs in either role. Preview the recipients and retention, withhold the claim when needed, and read partial coverage and cleanup receipts in the result. Gemini uses the released first-pass request and reply schema at both depths. Its second-pass request also matches the release when the grader receives the claim. Frame of Mind fills the Gemini proposal fields locally. Twelve Labs still receives typed segment definitions. Named libraries now support add, list, delete and phrase search on one recording. The grader places search hits before local measurement.
+- Search a whole shoot with `analyze --library NAME --query TEXT --json`. The reply groups candidates by recording fingerprint, lists verified runs and reports missing or changed files. Use `--max-shoot-moments` to bound grading across recordings.
 
 ## [0.6.9] - 2026-11-28
 

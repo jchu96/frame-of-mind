@@ -62,6 +62,7 @@ export function routeNotice(decision:RouteDecision) {
 }
 
 export const enginePlanSchema = z.strictObject({
+  disclosures:z.array(z.string()).optional(),
   planned:route.nullable(),used:route.nullable(),expected:route.nullable(),reason:planReason.nullable(),
   uploadMode:z.enum(["direct","multipart"]).optional(), graderToldClaim:z.boolean().optional(), receiptIds:z.array(z.string()).optional(),
   retention:z.strictObject({gemini:z.enum(["provider","run"]).nullable(),twelvelabs:z.enum(["run","keep"]).nullable()}),

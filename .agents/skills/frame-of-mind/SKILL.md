@@ -496,3 +496,4 @@ boundaries. Keep embeddings optional and downstream. Do not present roadmap
 features as shipped behavior.
 
 For one recording, use `library add --library NAME FILE`, then analyze with `--library NAME --query PHRASE`. List independent entry/source states with `library list --json` or last known states with `--local`. Delete by receipt ID. A timed-out run resumes with the same recording and range.
+For a whole shoot, omit the recording and use `analyze --library NAME --query TEXT --json`. Join results to candidates by fingerprint. Read `counts.unmatchedHits` for shared entries outside this machine’s catalog.

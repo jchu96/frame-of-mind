@@ -1,0 +1,202 @@
+import { constants, createWriteStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
+import { open, rm, stat } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { createScratch } from "../adapters/scratch.js";
+import { entryPath, indexDetails, invalidLibraryReply, MARENGO_MODEL } from "../adapters/library-resources.js";
+import { accountScope, readScratchReceipts } from "../adapters/twelvelabs-receipts.js";
+import { LibrarySearch, searchLibrary, type IndexedSearchSource } from "../adapters/twelvelabs-search.js";
+import { checkedTwelveRequest, twelveTransport } from "../adapters/twelvelabs.js";
+import type { CandidatesDocument } from "../domain/candidates.js";
+import { ContractError, UsageError } from "../domain/contract-error.js";
+import { checkRoles, enginePlan, engineReason, type EnginePlan, type RouteDecision } from "../domain/engine-plan.js";
+import type { CopyReceipt } from "../domain/engine-receipts.js";
+import { sha256File } from "../lib/files.js";
+import type { AnalyzeExecutionOptions, AnalyzeResult, VideoOnlyAnalyzeOptions } from "./analyze.js";
+
+export type ShootOptions=Omit<VideoOnlyAnalyzeOptions,"video"> & {video?:string;library:string;maxShootMoments?:number};
+type Result={recordingSha256:string} & (
+  {state:"run";runId:string} | {state:"unmeasured";reason:"file-missing"|"fingerprint-mismatch"} | {state:"failed";receiptId:string}
+);
+export interface ShootSource {
+  entries:ReadonlyMap<string,CopyReceipt>;
+  search:LibrarySearch;
+  document:CandidatesDocument;
+  scheduled:number;
+  plan:EnginePlan;
+  disclose:(line:string)=>Promise<void>;
+}
+type Dependencies={
+  receiptDirectory?:string;now:()=>string;sleep:(ms:number)=>Promise<void>;model:string;
+  grade:(options:VideoOnlyAnalyzeOptions,source:ShootSource)=>Promise<AnalyzeResult>;
+};
+export const shootFailureMessage="Library search could not finish. Each file can be analysed on its own with analyze --video FILE.";
+
+export function requireShootRoute(decision:RouteDecision) {
+  if (decision.includeSecond) return;
+  const details={engine:"twelvelabs",phase:"prepare",sent:false};
+  throw new ContractError(decision.secondPresent ? "CAPABILITY_MISSING" : "KEY_MISSING",shootFailureMessage,
+    {...details,...(decision.reason && {reason:decision.reason})});
+}
+
+async function withSnapshot(localPath:string|undefined, hash:string, execution:AnalyzeExecutionOptions,
+  grade:(video:string)=>Promise<AnalyzeResult>):Promise<AnalyzeResult|"file-missing"|"fingerprint-mismatch"> {
+  if (!localPath) return "file-missing";
+  const scratch=await createScratch("analyze",execution.jobScratchRoot);
+  try {
+    // The private copy pins exactly the bytes checked, through every upload and measurement.
+    const video=join(scratch,"recording"+extname(localPath).toLowerCase());
+    const handle=await open(localPath,constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)).catch((error:NodeJS.ErrnoException)=>{
+      if (error.code==="ENOENT" || error.code==="ENOTDIR") return undefined;
+      throw error;
+    });
+    if (!handle) return "file-missing";
+    try {
+      if (!(await handle.stat()).isFile()) return "fingerprint-mismatch";
+      await pipeline(handle.createReadStream(),createWriteStream(video,{flags:"wx",mode:0o600}),{signal:execution.signal});
+    } finally { await handle.close(); }
+    if (await sha256File(video)!==hash) return "fingerprint-mismatch";
+    return await grade(video);
+  } finally { await rm(scratch,{recursive:true,force:true}); }
+}
+
+export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecutionOptions,deps:Dependencies) {
+  const queries=options.query ?? options.recipe.searchQueries ?? [];
+  const budget=options.maxIncidents;
+  const limit=options.maxShootMoments ?? budget;
+  if (!queries.length || options.video || options.candidatesFile || options.remoteFileName || options.from || options.to) {
+    throw new UsageError("conflicting-options","Conflicting whole-shoot options.");
+  }
+  checkRoles({...options,query:queries},false,options.recipe.engines);
+  if (!Number.isSafeInteger(limit) || limit<=0) throw new UsageError("invalid-max-moments","Invalid shoot moment limit.");
+  if (options.routeDecision) requireShootRoute(options.routeDecision);
+  const key=options.twelvelabsKey;
+  if (!key) throw new ContractError("KEY_MISSING",shootFailureMessage,{engine:"twelvelabs",phase:"prepare",sent:false});
+  const plan=enginePlan({...options,recipe:options.recipe.engines,file:false,model:deps.model,search:true,preview:false,
+    available:!!options.apiKey,twelveAvailable:true,retention:options.retention ?? (options.keepUpload ? "provider" : "run")});
+  const grader=plan.used!.grader.engine==="gemini" ? "Gemini" : "Twelve Labs";
+  const lines:string[]=[];
+  const disclose=async (line:string)=>{
+    lines.push(line);
+    await execution.progress?.report({kind:"stage",stage:"fetching_context",message:line});
+  };
+  plan.disclosures=lines;
+  const ledger=await readScratchReceipts(deps.receiptDirectory);
+  if (!ledger.readable) {
+    plan.reason="receipts-unreadable";
+    plan.used=null;
+    throw new ContractError("CAPABILITY_MISSING",shootFailureMessage,
+      {engine:"twelvelabs",reason:plan.reason,phase:"prepare",sent:false,enginePlan:plan});
+  }
+  const scope=accountScope(key);
+  const catalog=ledger.records.filter(({receipt:r})=>r.accountScope===scope && r.library===options.library &&
+    r.retention==="keep" && r.model===MARENGO_MODEL && r.step!=="delete" && r.recording && r.indexedAssetId && r.indexId);
+  const files=new Map(catalog.map(row=>[row.receipt.recordingSha256,row]));
+  let recordings=0,bytes=0,seconds=0;
+  for (const {receipt,localPath} of files.values()) {
+    const info=localPath && await stat(localPath).catch(()=>undefined);
+    if (!info || !info.isFile()) continue;
+    recordings++; bytes+=info.size;
+    const r=receipt.recording!;
+    const end=Number(r.length ?? receipt.sentSpan[1]);
+    seconds+=r.unit==="tick" ? end*r.tick.num/r.tick.den : end*r.rate.den/r.rate.num;
+  }
+  await disclose("Twelve Labs receives the search query only. 0 recordings, 0 seconds, 0 bytes of media.");
+  if (grader==="Gemini") await disclose("Gemini grades up to "+recordings+" recordings, "+seconds+" seconds, "+bytes+
+    " bytes, plus the scheduled stills and scoped context disclosed before grading.");
+  else await disclose("Twelve Labs grades up to "+recordings+" indexed recordings, "+seconds+
+    " seconds, 0 new recording bytes. Stills and scoped context are disclosed before grading.");
+  if (!plan.graderToldClaim) await disclose("The proposal claim is withheld from the grader.");
+  await disclose("Library entries stay until you delete them or the provider's index expires."+
+    (grader==="Gemini" ? " Gemini upload retention: "+plan.retention.gemini+"." : ""));
+  const transport=twelveTransport(key);
+  const request=(path:string,init?:RequestInit)=>checkedTwelveRequest(transport,deps.sleep,execution.signal,"propose",path,init);
+  const candidatesByFingerprint:Record<string,CandidatesDocument>={};
+  const results:Result[]=[];
+  const counts={hitRecordings:0,runs:0,unmeasured:0,unmatchedHits:0,returned:0,kept:0,scheduled:0,omitted:0};
+  const reply={library:options.library,candidatesByFingerprint,results,counts,enginePlan:plan};
+  const receiptsByEntry=new Map<string,CopyReceipt>();
+  let outcome:Awaited<ReturnType<typeof searchLibrary>>;
+  try {
+    const lookup=await (await request("/indexes?index_name="+encodeURIComponent(options.library))).json();
+    if (!Array.isArray(lookup?.data) || lookup.data.length!==1 || lookup.page_info?.total_results!==1) throw invalidLibraryReply();
+    const idx=indexDetails.safeParse(lookup.data[0]);
+    if (!idx.success || idx.data.index_name!==options.library || !idx.data.models.some(m=>m.model_name===MARENGO_MODEL)) throw invalidLibraryReply();
+    const entries=new Map<string,IndexedSearchSource>();
+    const indexed=catalog.filter(({receipt})=>receipt.indexId===idx.data._id);
+    for (const row of indexed) {
+      const r=row.receipt,recording=r.recording!;
+      if (recording.recordingSha256!==r.recordingSha256 || entries.has(r.indexedAssetId!)) throw invalidLibraryReply();
+      const rate=recording.unit==="tick" ? {num:recording.tick.den,den:recording.tick.num} : recording.rate;
+      receiptsByEntry.set(r.indexedAssetId!,r);
+      entries.set(r.indexedAssetId!,{recording,rate,from:BigInt(r.sentSpan[0]),end:BigInt(r.sentSpan[1])});
+      files.set(r.recordingSha256,row);
+    }
+    const wait=async (r:CopyReceipt)=>{
+      const begin=Date.parse(deps.now());
+      const limitMs=(options.indexWaitSeconds ?? Math.ceil(900+seconds/2))*1000;
+      let nextLine=30_000;
+      for (;;) {
+        const e=await (await request(entryPath(r))).json();
+        if (e?._id!==r.indexedAssetId || e.asset_id!==r.assetId) throw invalidLibraryReply();
+        if (e.status==="ready") return;
+        if (!["pending","queued","indexing","validating"].includes(e.status)) throw invalidLibraryReply();
+        const elapsed=Date.parse(deps.now())-begin;
+        if (elapsed>=limitMs) throw new ContractError("PROVIDER_UNREACHABLE",shootFailureMessage,{engine:"twelvelabs",phase:"index",reason:"index-timeout"});
+        if (elapsed>=nextLine) { await disclose("Twelve Labs indexing queue is still pending."); nextLine+=30_000; }
+        await deps.sleep(Math.min(5000,limitMs-elapsed));
+        execution.signal?.throwIfAborted();
+      }
+    };
+    for (const {receipt} of indexed) if (receipt.entryState==="indexing") await wait(receipt);
+    outcome=await searchLibrary({indexId:idx.data._id,queries,budget,evidence:options.searchEvidence ?? ["picture","sound","words"],request},entries);
+    for (const {receipt} of indexed) if (outcome.matched.has(receipt.recordingSha256) && receipt.entryState!=="indexing") await wait(receipt);
+  } catch (error) {
+    execution.signal?.throwIfAborted();
+    const fault=error instanceof ContractError ? error : invalidLibraryReply();
+    plan.reason=engineReason.safeParse(fault.details?.reason).data ?? "invalid-reply";
+    plan.used=null;
+    throw new ContractError(fault.code,shootFailureMessage,{...fault.details,enginePlan:plan});
+  }
+  counts.unmatchedHits=outcome.unmatchedHits;
+  counts.returned=outcome.returned;
+  if (counts.unmatchedHits) await disclose("Unmatched hits in the shared index: "+counts.unmatchedHits+".");
+  const ranked:{hash:string;rank:number;ordinal:number;start:number}[]=[];
+  for (const hash of [...outcome.matched].sort()) {
+    const search=outcome.sources.get(hash)!;
+    candidatesByFingerprint[hash]={schemaVersion:1,recording:files.get(hash)!.receipt.recording!,candidates:search.candidates};
+    counts.kept+=search.receipt.queries.reduce((n,q)=>n+q.kept,0);
+    counts.omitted+=search.receipt.omittedByLimit;
+    for (const group of search.groups.slice(0,budget)) ranked.push({hash,rank:group.best,ordinal:group.ordinal,start:group.hits[0]!.row.start});
+  }
+  counts.hitRecordings=outcome.matched.size;
+  ranked.sort((a,b)=>a.rank-b.rank || a.ordinal-b.ordinal || (a.hash<b.hash ? -1 : a.hash>b.hash ? 1 : 0) || a.start-b.start);
+  const scheduled=new Map<string,number>();
+  for (const {hash} of ranked.slice(0,limit)) scheduled.set(hash,(scheduled.get(hash) ?? 0)+1);
+  counts.scheduled=Math.min(limit,ranked.length);
+  counts.omitted+=ranked.length-counts.scheduled;
+  for (const [hash,document] of Object.entries(candidatesByFingerprint)) {
+    execution.signal?.throwIfAborted();
+    const {localPath,receipt}=files.get(hash)!;
+    const search=outcome.sources.get(hash)!;
+    const take=scheduled.get(hash) ?? 0;
+    search.receipt.omittedByLimit+=document.candidates.length-take;
+    try {
+      const run=await withSnapshot(localPath,hash,execution,video=>deps.grade({...options,video,contextMode:"none"},
+        {entries:receiptsByEntry,search,document,scheduled:take,plan,disclose}));
+      if (typeof run==="string") {
+        results.push({recordingSha256:hash,state:"unmeasured",reason:run});
+        counts.unmeasured++;
+        counts.scheduled-=take;
+        counts.omitted+=take;
+        continue;
+      }
+      if (run.outcome.status==="failed") results.push({recordingSha256:hash,state:"failed",receiptId:receipt.receiptId});
+      else { results.push({recordingSha256:hash,state:"run",runId:run.manifest.runId}); counts.runs++; }
+    } catch {
+      execution.signal?.throwIfAborted();
+      results.push({recordingSha256:hash,state:"failed",receiptId:receipt.receiptId});
+    }
+  }
+  return reply;
+}
