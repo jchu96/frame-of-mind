@@ -7,9 +7,10 @@ export class TwelveLabsAccount {
   readonly requests: {method:string; path:string; url:string; body:string; operation?:string}[] = [];
   readonly creates: string[] = [];
   readonly indexes = new Map<string, { _id:string; index_name:string; expires_at:string|null; models:unknown[] }>();
-  readonly entries = new Map<string, { _id:string; asset_id:string; index_id:string; user_metadata:unknown }>();
+  readonly entries = new Map<string, { _id:string; asset_id:string; index_id:string; user_metadata:unknown; status?:string }>();
   readonly entryCreates:string[] = [];
   indexing = false;
+  entryStatus?:string;
   indexExpiresAt:string|null = null;
   searchRows = (video_id:string):unknown[] => [{video_id,rank:1,start:4,end:13,transcription:"SPOKEN_FIXTURE_MARKER"}];
   searchResponse?:()=>Response;
@@ -100,7 +101,7 @@ export class TwelveLabsAccount {
         if (!entryId && method === "GET") return page([...this.entries.values()].filter(entry=>entry.index_id===indexId));
         const entry = this.entries.get(entryId!);
         if (!entry || entry.index_id !== indexId) return Response.json({}, {status:404});
-        if (method === "GET") return Response.json({...entry,status:this.indexing ? "indexing" : "ready"});
+        if (method === "GET") return Response.json({...entry,status:entry.status ?? this.entryStatus ?? (this.indexing ? "indexing" : "ready")});
         if (method === "DELETE") {
           if (this.denyDeletion) return Response.json({}, {status:403});
           this.entries.delete(entry._id);

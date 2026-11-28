@@ -9,7 +9,7 @@ import { analysisDetailSchema, placedDetailSchema, timestampSchema } from "../do
 import type { AnalysisRecipe, IndexedMoment } from "../domain/types.js";
 import type { RangeClock } from "../domain/range-clock.js";
 import { LibrarySearch } from "./twelvelabs-search.js";
-import { MARENGO_MODEL, entryPath, indexDetails, inspectResources, invalidLibraryReply, jsonPost } from "./library-resources.js";
+import { MARENGO_MODEL, entryPath, indexDetails, indexEntryState, indexFailed, inspectResources, invalidLibraryReply, jsonPost } from "./library-resources.js";
 import { remoteId, type CopyReceipt, type EvidenceKind } from "../domain/engine-receipts.js";
 import type { SegmentDefinitions } from "../domain/segment-definitions.js";
 import { mediaRequestStarted } from "../lib/media-transfer.js";
@@ -28,6 +28,7 @@ const apiResponse = z.object({
 type Phase = "index"|"upload"|"propose"|"grade";
 const codes:Record<EngineReason,FaultCode> = {
   "index-timeout":"PROVIDER_UNREACHABLE",network:"PROVIDER_UNREACHABLE","request-timeout":"PROVIDER_UNREACHABLE",
+  "index-failed":"PROVIDER_REFUSED",
   quota:"PROVIDER_LIMIT","media-limit":"PROVIDER_LIMIT","rate-limit":"RATE_LIMITED","invalid-reply":"PROVIDER_REFUSED",
   "storage-address":"PROVIDER_REFUSED","storage-host-refused":"PROVIDER_REFUSED","key-refused":"KEY_REFUSED","local-media-unavailable":"CAPABILITY_MISSING","receipts-unreadable":"CAPABILITY_MISSING",
 };
@@ -213,8 +214,15 @@ export class TwelveLabs implements RecordingEngine {
       if ((value.task_id ?? value._id) !== id || (entry ? value.asset_id !== entry.assetId : (phase === "index" ? value.user_metadata?.operationId : value.custom_id) !== operationId)) throw fault(phase,"invalid-reply");
       const elapsed = previous + Math.max(0,Date.parse(this.now())-start);
       if (phase !== "grade") this.indexWait.elapsedMs = elapsed;
-      if (value.status === "ready") return value;
-      if (!value.status || !(entry ? ["pending","queued","indexing","validating"] : ["pending","queued","processing"]).includes(value.status)) throw fault(phase,"invalid-reply");
+      if (entry) {
+        entry.entryState = indexEntryState(value.status);
+        if (entry.entryState==="ready") return value;
+        if (entry.entryState==="failed") throw indexFailed();
+        if (entry.entryState==="unknown") throw invalidLibraryReply();
+      } else {
+        if (value.status==="ready") return value;
+        if (!value.status || !["pending","queued","processing"].includes(value.status)) throw fault(phase,"invalid-reply");
+      }
       const left = this.indexWait.limitSeconds*1000-elapsed;
       if (left <= 0) {
         await this.tell(`Twelve Labs queue did not finish within ${this.indexWait.limitSeconds}s. Waited ${elapsed/1000}s.`);
@@ -334,11 +342,12 @@ export class TwelveLabs implements RecordingEngine {
           },this.now());
           if (!verifiedIndex || !row.assetId || row.sourceState!=="present" || row.step==="delete" ||
             !row.indexId || !["index","upload"].includes(row.step ?? "") ||
-            (row.step==="index" && !["ready","indexing"].includes(row.entryState!))) {
+            (row.step==="index" && !["ready","indexing","failed"].includes(row.entryState!))) {
             row.state = "pending"; row.reason="identity-unconfirmed";
             await this.tell("Receipt "+row.receiptId+" has entry "+row.entryState+" and source "+row.sourceState+".");
             throw lookupError ?? invalidLibraryReply();
           }
+          if (row.entryState==="failed") throw indexFailed();
           await this.ready("/assets/"+row.assetId,"index",row.assetId,row.operationId);
         } else {
           const response = await this.raw("index","/indexes?index_name="+encodeURIComponent(name));
@@ -377,6 +386,10 @@ export class TwelveLabs implements RecordingEngine {
         row.state="kept"; row.entryState="ready"; row.reason=null;
         return publicRow;
       } catch (error) {
+        if (error instanceof ContractError && error.details?.reason==="index-failed") {
+          row.reason="index-failed";
+          row.state="pending";
+        }
         if (error instanceof ContractError && error.details?.reason==="index-timeout") await this.tell("Entry pending. Resume with receipt "+row.receiptId+".");
         if (error instanceof ContractError) throw error;
         throw invalidLibraryReply();

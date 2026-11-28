@@ -3,8 +3,8 @@ import { pipeline } from "node:stream/promises";
 import { open, rm, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { createScratch } from "../adapters/scratch.js";
-import { entryPath, indexDetails, invalidLibraryReply, MARENGO_MODEL } from "../adapters/library-resources.js";
-import { accountScope, readScratchReceipts } from "../adapters/twelvelabs-receipts.js";
+import { entryPath, indexDetails, indexEntryState, invalidLibraryReply, MARENGO_MODEL } from "../adapters/library-resources.js";
+import { accountScope, readScratchReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
 import { LibrarySearch, searchLibrary, type IndexedSearchSource } from "../adapters/twelvelabs-search.js";
 import { checkedTwelveRequest, twelveTransport } from "../adapters/twelvelabs.js";
 import type { CandidatesDocument } from "../domain/candidates.js";
@@ -31,6 +31,7 @@ type Dependencies={
   grade:(options:VideoOnlyAnalyzeOptions,source:ShootSource)=>Promise<AnalyzeResult>;
 };
 export const shootFailureMessage="Library search could not finish. Each file can be analysed on its own with analyze --video FILE.";
+export const allEntriesFailedMessage="Every entry in this library failed indexing. There is nothing to search. Each file can be analysed on its own with analyze --video FILE.";
 
 export function requireShootRoute(decision:RouteDecision) {
   if (decision.includeSecond) return;
@@ -113,7 +114,7 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
   const request=(path:string,init?:RequestInit)=>checkedTwelveRequest(transport,deps.sleep,execution.signal,"propose",path,init);
   const candidatesByFingerprint:Record<string,CandidatesDocument>={};
   const results:Result[]=[];
-  const counts={hitRecordings:0,runs:0,unmeasured:0,unmatchedHits:0,returned:0,kept:0,scheduled:0,omitted:0};
+  const counts={hitRecordings:0,runs:0,unmeasured:0,unmatchedHits:0,failedEntries:0,returned:0,kept:0,scheduled:0,omitted:0};
   const reply={library:options.library,candidatesByFingerprint,results,counts,enginePlan:plan};
   const receiptsByEntry=new Map<string,CopyReceipt>();
   let outcome:Awaited<ReturnType<typeof searchLibrary>>;
@@ -130,17 +131,39 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
       const rate=recording.unit==="tick" ? {num:recording.tick.den,den:recording.tick.num} : recording.rate;
       receiptsByEntry.set(r.indexedAssetId!,r);
       entries.set(r.indexedAssetId!,{recording,rate,from:BigInt(r.sentSpan[0]),end:BigInt(r.sentSpan[1])});
-      files.set(r.recordingSha256,row);
     }
-    const wait=async (r:CopyReceipt)=>{
+    const failed=new Set<string>();
+    const checkEntry=async (r:CopyReceipt,wait:boolean)=>{
       const begin=Date.parse(deps.now());
       const limitMs=(options.indexWaitSeconds ?? Math.ceil(900+seconds/2))*1000;
       let nextLine=30_000;
       for (;;) {
         const e=await (await request(entryPath(r))).json();
         if (e?._id!==r.indexedAssetId || e.asset_id!==r.assetId) throw invalidLibraryReply();
-        if (e.status==="ready") return;
-        if (!["pending","queued","indexing","validating"].includes(e.status)) throw invalidLibraryReply();
+        const state=indexEntryState(e.status);
+        if (state==="ready") return state;
+        if (state==="unknown") throw invalidLibraryReply();
+        if (state==="failed") {
+          const receipts=new ScratchReceipts(ledger,key,r.runId,deps.now);
+          await receipts.withLibrary(options.library,async rows=>{
+            const current=rows.find(row=>row.receiptId===r.receiptId && row.step==="index" &&
+              row.indexId===r.indexId && row.indexedAssetId===r.indexedAssetId && row.assetId===r.assetId);
+            if (current) {
+              current.entryState="failed";
+              current.reason="index-failed";
+              current.state="pending";
+              current.checkedAt=deps.now();
+              await receipts.write(current,false);
+            }
+          });
+          failed.add(r.indexedAssetId!);
+          entries.delete(r.indexedAssetId!);
+          counts.failedEntries=failed.size;
+          if (!entries.size) throw new ContractError("PROVIDER_REFUSED",allEntriesFailedMessage,
+            {engine:"twelvelabs",phase:"index",reason:"index-failed"});
+          return state;
+        }
+        if (!wait) return state;
         const elapsed=Date.parse(deps.now())-begin;
         if (elapsed>=limitMs) throw new ContractError("PROVIDER_UNREACHABLE",shootFailureMessage,{engine:"twelvelabs",phase:"index",reason:"index-timeout"});
         if (elapsed>=nextLine) { await disclose("Twelve Labs indexing queue is still pending."); nextLine+=30_000; }
@@ -148,15 +171,34 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
         execution.signal?.throwIfAborted();
       }
     };
-    for (const {receipt} of indexed) if (receipt.entryState==="indexing") await wait(receipt);
-    outcome=await searchLibrary({indexId:idx.data._id,queries,budget,evidence:options.searchEvidence ?? ["picture","sound","words"],request},entries);
-    for (const {receipt} of indexed) if (outcome.matched.has(receipt.recordingSha256) && receipt.entryState!=="indexing") await wait(receipt);
+    const pendingHits=new Map<string,CopyReceipt>();
+    for (const {receipt} of indexed) {
+      const waitBeforeSearch=receipt.entryState==="indexing" || receipt.entryState==="failed";
+      if (await checkEntry(receipt,waitBeforeSearch)==="indexing") pendingHits.set(receipt.indexedAssetId!,receipt);
+    }
+    // A previously ready entry that is now indexing only holds up the shoot if it has a hit.
+    const includeHit=async (id:string)=>{
+      const pending=pendingHits.get(id);
+      if (pending) {
+        await checkEntry(pending,true);
+        pendingHits.delete(id);
+      }
+      return !failed.has(id);
+    };
+    outcome=await searchLibrary({indexId:idx.data._id,queries,budget,evidence:options.searchEvidence ?? ["picture","sound","words"],
+      request,includeHit:pendingHits.size ? includeHit : undefined},entries);
+    for (const row of indexed) if (entries.has(row.receipt.indexedAssetId!)) files.set(row.receipt.recordingSha256,row);
   } catch (error) {
     execution.signal?.throwIfAborted();
     const fault=error instanceof ContractError ? error : invalidLibraryReply();
     plan.reason=engineReason.safeParse(fault.details?.reason).data ?? "invalid-reply";
     plan.used=null;
-    throw new ContractError(fault.code,shootFailureMessage,{...fault.details,enginePlan:plan});
+    throw new ContractError(fault.code,plan.reason==="index-failed" ? fault.message : shootFailureMessage,{...fault.details,enginePlan:plan});
+  } finally {
+    if (counts.failedEntries) {
+      const noun=counts.failedEntries===1 ? "entry" : "entries";
+      await disclose(counts.failedEntries+" "+noun+" could not be indexed. Each can be deleted and added again.");
+    }
   }
   counts.unmatchedHits=outcome.unmatchedHits;
   counts.returned=outcome.returned;

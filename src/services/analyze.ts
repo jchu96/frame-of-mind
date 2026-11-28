@@ -1374,6 +1374,7 @@ export class AnalysisOrchestrator {
             if (engine === "twelvelabs" && error instanceof ContractError) {
               const reason = engineReason.safeParse(error.details?.reason);
               if (reason.success) {
+                if (reason.data==="index-failed") throw error;
                 if (reason.data !== "invalid-reply" && reason.data !== "media-limit") stopped = reason.data;
                 await reportWarning(progress,{kind:"warning",stage:"interrogating",message:"Twelve Labs grading: "+reason.data+"."});
                 return {kind:"provider",reason:reason.data,attempts:1};

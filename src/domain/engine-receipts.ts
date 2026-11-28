@@ -13,10 +13,10 @@ export const copyReceipt = z.strictObject({
   state:z.enum(["kept","pending","unconfirmed","deleted"]),
   library:z.string().optional(), model:z.string().optional(), recording:recordingSchema.optional(),
   indexId:remoteId.optional(), indexedAssetId:remoteId.optional(), indexExpiresAt:z.iso.datetime({offset:true}).nullable().optional(),
-  entryState:z.enum(["unknown","indexing","ready","absent","expired"]).optional(),
+  entryState:z.enum(["unknown","indexing","ready","absent","expired","failed"]).optional(),
   sourceState:z.enum(["unknown","present","absent"]).optional(),
   step:z.enum(["index-intent","upload-intent","upload","entry-intent","index","delete"]).optional(),
-  reason:z.enum(["creation-unknown","create-refused","identity-unconfirmed","cleanup","linked","link-check-unavailable","delete-refused","task-pending","unconfirmed-deletion","multipart-unfinished"]).nullable(),
+  reason:z.enum(["creation-unknown","create-refused","identity-unconfirmed","cleanup","linked","link-check-unavailable","delete-refused","task-pending","unconfirmed-deletion","multipart-unfinished","index-failed"]).nullable(),
 });
 export const evidenceKind = z.enum(["picture","sound","words"]);
 export type EvidenceKind = z.infer<typeof evidenceKind>;

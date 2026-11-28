@@ -53,7 +53,7 @@
       "type":"object","required":["planned","used","expected","reason","retention"],
       "properties":{
         "planned":{"$ref":"#/definitions/nullableRoute"},"used":{"$ref":"#/definitions/nullableRoute"},
-        "expected":{"$ref":"#/definitions/nullableRoute"},"reason":{"enum":[null,"index-timeout","quota","media-limit","rate-limit","network","request-timeout","key-refused","invalid-reply","local-media-unavailable","receipts-unreadable","second-key-ambient","second-key-missing","storage-address","storage-host-refused"]},
+        "expected":{"$ref":"#/definitions/nullableRoute"},"reason":{"enum":[null,"index-timeout","index-failed","quota","media-limit","rate-limit","network","request-timeout","key-refused","invalid-reply","local-media-unavailable","receipts-unreadable","second-key-ambient","second-key-missing","storage-address","storage-host-refused"]},
         "disclosures":{"type":"array","items":{"type":"string"}},
         "uploadMode":{"enum":["direct","multipart"]},"graderToldClaim":{"type":"boolean"},"receiptIds":{"type":"array","items":{"type":"string"}},
         "retention":{"type":"object","required":["gemini","twelvelabs"],"properties":{"gemini":{"enum":["provider","run",null]},"twelvelabs":{"enum":["run","keep",null]}}}
@@ -253,6 +253,9 @@
               "$ref": "#/definitions/proposal_count"
             },
             "unmatchedHits": {
+              "$ref": "#/definitions/proposal_count"
+            },
+            "failedEntries": {
               "$ref": "#/definitions/proposal_count"
             },
             "returned": {
