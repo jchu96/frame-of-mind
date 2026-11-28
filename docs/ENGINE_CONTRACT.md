@@ -55,6 +55,28 @@ The built-in index assigns IDs such as `gemini-1` by original response order. It
 
 A hostile claim can argue for its own acceptance within the window the caller selected. The grader already sees untrusted speech and screen text there. The tool validates the grader’s typed reply and evidence time against the window. Items and failure rows retain the full proposal, including its surface. Result summaries and evidence quotes come from the grader. The effect of showing the claim was measured on one set of screen recordings.
 
+## Hand over words from a host transcript
+
+A host can offer an end from a transcript it already holds. For `door-1` above, append `{"pass":2,"edge":"end","at":402,"precisionMs":140,"basis":"word","by":{"engine":"premiere","model":"1.0"}}` to its chain on the 25 fps file. The host must establish five things before sending a pass.
+
+1. Send an end only where a gap follows the word or the transcript stops. Inside a remark the reported end can be the next word’s start.
+2. Write the time once as a whole count of frames, samples or ticks on the source file’s stated clock. Set the radius to at least the host’s grid plus its measured spread. The stated radius must also cover rounding to the recording’s unit, which can add up to half a frame of error. Passing a time through decimal seconds loses the original count.
+3. On a file with a start timecode, establish which zero the transcript counts from. Withhold passes until that is known.
+4. Bind the transcript to the media file it was read for. Withhold passes for a clip whose source file the host cannot name.
+5. A transcript item with no words contributes no word passes.
+
+Only a host word end with `by.engine` exactly `premiere` is eligible (synthetic voices only). Put the program version in `by.model`. This release accepts no host start. Per-word confidence has no field. A host can use confidence to withhold a pass. Frame of Mind never asks the host to transcribe. A first-word start attributed to `twelvelabs` is eligible. Its ends, unknown actors and the tool’s own transcription are ineligible. The built-in segment adapter supplies model times and an empty chain.
+
+## Interpret word evidence
+
+Each new speech snap in `times.json` has `evidence`. Historical entries may omit it. Read `text` and `wordState` together. For example, “sound alone” with `ineligible` means the acoustic measurement placed the edge and the supplied word earned no credit. “No sound boundary, no usable word” has null precision.
+
+The signed distance is sound minus word on the source clock. The inclusive trial windows are −150 through +150 ms for starts and −120 through +80 ms for ends. An eligible word inside its window corroborates sound even if another pass later refined this edge. The first sound search uses the latest nonword pass on each edge, or the original proposal when there is none. When that search finds clean sound, both “sound agrees with word” and “sound alone, word disagrees” keep the measured position and its original radius. On disagreement the evidence also identifies the word and its author’s radius. Noisy agreement keeps the noisy mark and the wider of 300 ms and the word’s radius. Listen there before cutting.
+
+When the first search reports `no-boundary` and the latest claim on that edge is an eligible word, Frame of Mind searches the classified sound once more, centred on the word and bounded by its radius, the configured window, the cut and the mate. If the boundary it selects falls inside the signed agreement window, the edge is measured there and reports “sound agrees with word”. A clean measurement found this way takes the largest of the acoustic radius, the word’s radius and 100 ms on a start or 150 ms on an end. A noisy measurement keeps its mark and the wider of 300 ms and the word’s radius. If this search yields no agreeing boundary, the word alone fills the miss. An ambiguous or unavailable first result retains its status.
+
+Only the latest claim on that edge can replace a disagreeing noisy measurement or fill a miss. “Word alone, sound disagrees” preserves the sound as an acoustic alternative. “Word alone, no sound boundary” keeps the miss. Read the source count and author’s radius from `evidence.wordClaim`, and the tool’s radius from `evidence.precisionMs` (at least 130 ms on starts or 150 ms on ends). A word placement has no measured frame, pause or target. Grid spacing describes where the count can land. The radius describes the uncertainty around it. All trial windows and precision figures here are from synthetic voices only. No real room has been measured.
+
 ## Read the answer
 
 On meeting analysis 4 and video-only analysis 5, every accepted or rejected item has `candidateId`, `proposedBy`, `gradedBy`, `proposal` and `resolvedEdges`. The proposal preserves the original row and its passes. `candidate.proposalEdges` gives the latest attributed claim at each edge. `candidate.exactSpan` retains the whole-second support on the read span. Outcome 2 failure rows carry the candidate ID, actors, proposal and proposal edges. Historical bundles can omit these extensions. Treat absent attribution as unknown.
@@ -67,7 +89,7 @@ Before cutting, read `resolvedEdges.start` and `resolvedEdges.endExclusive` inde
 | door-2 start, speech onset at 20.08 s | `{"bound":{"clock":"source","unit":"video-frame","frames":"502","rate":{"num":25,"den":1},"origin":"snap","gridMs":10,"precisionMs":50},"by":{"engine":"frame-of-mind","model":null},"status":"measured"}` |
 | door-1 endExclusive, untouched proposal | `{"bound":{"clock":"source","unit":"video-frame","frames":"400","rate":{"num":25,"den":1},"origin":"model","at":400,"precisionMs":1000,"by":{"engine":"finder","model":"visual-1"},"basis":"model","pass":0},"by":{"engine":"finder","model":"visual-1"},"status":"claim"}` |
 
-With speech snapping enabled, search up to the smaller of the latest claimed radius and the configured window. A radius above 3,000 ms skips measurement. The manifest marks that edge `skipped` and its resolved edge carries the attributed claim. A window smaller than two frames or samples also skips measurement. On variable-rate video the floor uses observed frame times. A miss, ambiguity or unavailable audio preserves the full attributed radius. `times.json` keeps the snap history.
+With speech snapping enabled, search up to the smaller of the nonword claim’s radius and the configured window. A radius above 3,000 ms skips measurement. The manifest marks that edge `skipped` and its resolved edge carries the attributed claim. A window smaller than two frames or samples also skips measurement. On variable-rate video the floor uses observed frame times. A miss, ambiguity or unavailable audio preserves the full attributed radius. `times.json` keeps the snap history.
 
 ## Routes and faults
 

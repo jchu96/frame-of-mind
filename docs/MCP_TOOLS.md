@@ -1235,20 +1235,9 @@ Reads only. Read one run, provenance, and original record times. Rejected record
                                   "type": "string"
                                 },
                                 "precisionMs": {
-                                  "anyOf": [
-                                    {
-                                      "const": 50,
-                                      "type": "number"
-                                    },
-                                    {
-                                      "const": 200,
-                                      "type": "number"
-                                    },
-                                    {
-                                      "const": 300,
-                                      "type": "number"
-                                    }
-                                  ]
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -1872,20 +1861,9 @@ Reads only. Page records in original index order. Set accepted to false for reje
                                   "type": "string"
                                 },
                                 "precisionMs": {
-                                  "anyOf": [
-                                    {
-                                      "const": 50,
-                                      "type": "number"
-                                    },
-                                    {
-                                      "const": 200,
-                                      "type": "number"
-                                    },
-                                    {
-                                      "const": 300,
-                                      "type": "number"
-                                    }
-                                  ]
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [

@@ -71,3 +71,22 @@ test("the other edge keeps a short pick from snapping to its neighbour", async (
     }
   } finally { decode.mockRestore(); stdout.mockRestore(); }
 });
+
+test("snap-evidence-round-trip names the same standalone evidence in text and JSON", async () => {
+  const levels = new Float32Array(400).fill(-96);
+  levels.fill(-10, 100, 150);
+  const decode = vi.spyOn(audio, "decodeSpeechEnvelope").mockResolvedValue({blocks:[levels], length:400, startMs:0, sourceSampleRateHz:48000});
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  try {
+    const cli = new Command();
+    registerSnap(cli);
+    for (const [at,text] of [["1.5","sound alone"], ["10","no sound boundary, no usable word"]]) {
+      const args = ["snap","generated","--at",at!,"--edge","end"];
+      await cli.parseAsync([...args,"--json"], {from:"user"});
+      const {result} = validateCliDocument("snap", String(stdout.mock.lastCall![0]));
+      expect(result.evidence).toMatchObject({text,wordPass:null,wordState:"absent"});
+      await cli.parseAsync(args, {from:"user"});
+      expect(String(stdout.mock.lastCall![0])).toContain(result.evidence.text);
+    }
+  } finally { decode.mockRestore(); stdout.mockRestore(); }
+});

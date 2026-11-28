@@ -85,14 +85,16 @@ seconds. An unverified clip clock is uncertainty to preserve when reporting.
 
 Before planning a cut, read `frameTiming` in the probe result, its `INVALID_RATE` details or the run manifest. When the report shows a rate change or odd gaps, use the recording’s native tick positions in `sourceRange`.
 
-For `--snap speech`, quote both readings, for example “model end 21 s source
+For `--snap speech`, quote the edge’s evidence text. A `premiere` word end or a `twelvelabs` word start can agree with sound. The inclusive signed windows (sound minus word) are −120 to +80 ms on ends and −150 to +150 ms on starts. Clean sound found on the first search keeps its position and radius on agreement or disagreement. If that search reports `no-boundary` and the latest claim on the edge is an eligible word, search once more inside the word’s radius. A boundary that agrees is measured there. On clean sound its radius is the largest of the acoustic radius, the word’s radius and 100 ms on starts or 150 ms on ends. Noisy agreement keeps its mark and the wider of 300 ms and the word’s radius. The latest eligible word alone fills a remaining miss or replaces disagreeing noisy sound. For word placement quote the word’s native count, author radius and tool radius. A miss without either source has null precision. All trial figures here are from synthetic voices only.
+
+For a measured edge, quote both readings, for example “model end 21 s source
 (≈1 s), proposed cut 20.120 s source, 880 ms earlier, measured on a 10 ms grid,
 accurate to about ±50 ms.” Read the proposed edge’s precision from `target.precisionMs` and each exact alternative’s precision from its own bound (300 ms for a noisy edge). Name the observed pause and any alternative file times. Label
 the frame containing the proposed onset or last speech millisecond and explain
 that uncertainty can span neighbouring frames. For `no-boundary`, `ambiguous`
 or `unavailable`, quote the model range and status. List any refused edges and listen before choosing.
 Pass the opposite pick time to standalone `snap --other-edge <time>` — speech is found at 10 dB above the local floor (`floorDbfs`) and followed out to 1.5 dB, passing on synthetic sound with steady noise down to 32 dB below speech (real rooms remain untested).
-When `speechAboveFloorDb` is under 60 (nearly always on a real recording), quote the measured time with `noisy: true` and ±300 ms precision, and `counts.noisy` counts these snaps; under noise that moves an edge can sit up to about 175 ms outside the remark, so listen before cutting on it.
+When `speechAboveFloorDb` is under 60, quote the measured time with `noisy: true` and its radius of at least 300 ms, and `counts.noisy` counts these snaps; under noise that moves an edge can sit up to about 175 ms outside the remark, so listen before cutting on it.
 
 ## Local CLI and Studio
 
