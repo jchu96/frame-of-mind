@@ -353,7 +353,7 @@ type WithoutMedia<T extends unknown[]> = T extends [unknown,...infer Args] ? Arg
 /** A run binds each adapter to its own selected media before either role is invoked. */
 export interface RecordingEngine {
   propose(...args:WithoutMedia<Parameters<AnalysisVideoAnalyzer["index"]>>):ReturnType<AnalysisEnginePorts["propose"]>;
-  grade(...args:WithoutMedia<Parameters<AnalysisVideoAnalyzer["interrogate"]>>):Promise<AnalysisDetail>;
+  grade(onReply:()=>void,...args:WithoutMedia<Parameters<AnalysisVideoAnalyzer["interrogate"]>>):Promise<AnalysisDetail>;
 }
 export interface AnalysisOrchestratorDependencies {
   createContextSource(options: ContextEnrichedAnalyzeOptions): MeetingContextSource;
@@ -646,7 +646,7 @@ export class AnalysisOrchestrator {
         ...(twelve?.search && {search:twelve.search}),
         ...(catalog?.copies.length && {library:catalog.copies,indexWait:twelve!.indexWait})});
       const now = this.now;
-      async function measured<T>(role:"proposer"|"grader",window:NonNullable<EngineCall["inferenceWindow"]>,work:()=>Promise<T>,candidateIndex?:number) {
+      async function measured<T>(role:"proposer"|"grader",window:NonNullable<EngineCall["inferenceWindow"]>,work:(onReply:()=>void)=>Promise<T>,candidateIndex?:number) {
         const actor = plan.used![role];
         const entry:EngineCall = {role,engine:actor.engine as EngineCall["engine"],model:actor.model!,
           material:role === "proposer" ? actor.model==="marengo3.0" ? "operator phrases and indexed asset" : "selected recording and proposal instruction" : "selected recording, grading window and scoped evidence",
@@ -654,7 +654,7 @@ export class AnalysisOrchestrator {
         if (candidateIndex === undefined) preGradeCalls.push(entry);
         else gradeCallsByCandidate[candidateIndex] = entry;
         try {
-          const result = await work();
+          const result = await work(() => { entry.state="sent"; });
           entry.state="sent"; entry.result="complete";
           if (role==="proposer" && actor.engine==="twelvelabs" && twelve?.partial) {
             entry.result="partial"; entry.reason="proposal-incomplete";
@@ -662,7 +662,7 @@ export class AnalysisOrchestrator {
           return result;
         } catch (error) {
           const reason = error instanceof ContractError && engineReason.safeParse(error.details?.reason).data;
-          entry.state = reason === "network" || reason === "request-timeout" ? "unknown" : "attempted";
+          if (entry.state !== "sent" && (reason === "network" || reason === "request-timeout")) entry.state="unknown";
           if (reason) entry.reason=reason;
           throw error;
         }
@@ -937,7 +937,14 @@ export class AnalysisOrchestrator {
       const adapters:Partial<Record<"gemini"|"twelvelabs",RecordingEngine>> = {};
       if (engines) adapters.gemini = {
         propose:async (...args)=>engines.propose(sourceClock,recordingSha256,await geminiFile(),...args),
-        grade:async (...args)=>engines.grade(await geminiFile(),...args),
+        grade:async (onReply,...args)=>{
+          const file = await geminiFile();
+          try { return await engines.grade(file,...args); }
+          catch (error) {
+            if (error instanceof CandidateAnalysisError && (error.code !== "generation_failed" || error.attempts === 2)) onReply();
+            throw error;
+          }
+        },
       };
       if (twelve) adapters.twelvelabs = twelve;
       const adapterFor = (role:"proposer"|"grader") => {
@@ -1201,7 +1208,7 @@ export class AnalysisOrchestrator {
                   window.end = duration!;
                 }
                 if (duration !== undefined) window.end = Math.min(window.end,duration);
-                const detail = await measured("grader",[window.start,window.end],()=>adapterFor("grader").grade(
+                const detail = await measured("grader",[window.start,window.end],onReply=>adapterFor("grader").grade(onReply,
                   {start:candidate.start, end:candidate.end, ...(placement && {placementWindow:placement}), ...(options.withholdGraderClaim ? {summary:"",withheld:true} : {summary:row.reason || row.label, surface:row.surface})},
                   effectiveTranscript && (alignment || transcriptIsDerived)
                     ? nearbyTranscript(
