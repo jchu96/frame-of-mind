@@ -555,7 +555,7 @@ it("hit-text-isolation drops transcriptions from valid and malformed search resu
 it.each(["gemini","twelvelabs"])("placed-hit-snap uses the ordinary %s verdict to place both edges together",async grader=>{
   const block = new Float32Array(2000).fill(-90);
   block.fill(-10,500,1100);
-  const decode=vi.fn(async()=>({startMs:0,blocks:[block],length:block.length}));
+  const decode=vi.fn(async()=>({startMs:0,blocks:[block.subarray(0,1000),block.subarray(1000)],length:block.length}));
   const f = await fixture(decode);
   const valid = await f.run({...searchRun,grader,snapSettings:{gapMs:250,windowMs:1000}});
   const {start,endExclusive}=valid.analysis.items[0]!.resolvedEdges!;
