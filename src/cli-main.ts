@@ -1,7 +1,7 @@
 import { libraryName, RecordingLibrary } from "./services/recording-library.js";
 import { evidenceKind } from "./domain/engine-receipts.js";
 import { knownIndexExpiries, pendingMultipartCount, readScratchReceipts } from "./adapters/twelvelabs-receipts.js";
-import { checkDirectUpload, checkGeminiUploadSize, checkReceiptAccess, checkRoles, DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, disclosure, enginePlan, fallbackMessage, usesTwelveLabs } from "./domain/engine-plan.js";
+import { decideRoute, routePreference, routeNotice, type RouteMode, checkDirectUpload, checkGeminiUploadSize, checkReceiptAccess, checkRoles, DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, disclosure, enginePlan, fallbackMessage, usesTwelveLabs } from "./domain/engine-plan.js";
 import { rangeFields } from "./domain/range-fields.js";
 import { rangeUsage } from "./domain/range-clock.js";
 import { probeDurationSeconds } from "./services/audio.js";
@@ -108,6 +108,7 @@ export interface AnalyzeCliFlags {
   output: string;
   maxMoments: string;
   candidates?: string;
+  route?: string;
   proposer?: string;
   grader?: string;
   forbidTwelvelabsMultipart?: boolean;
@@ -163,9 +164,23 @@ program
     const twelve = config.keyReport("twelvelabs");
     const anyKey = key.present || twelve.present;
     const settingsPath = config.settingsPath();
-    const preview = enginePlan({file:false,model:applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL,
-          retention:resolveRetention({},applicationSetting("FRAME_OF_MIND_UPLOAD_RETENTION")),available:key.present,twelveAvailable:twelve.present,preview:true});
+    const secondKey = {present:twelve.present,onPurpose:twelve.present && twelve.source === "command"};
+    const setting = config.defaultRoute();
     const scan = await readScratchReceipts();
+    const previewRoute = (flag?:RouteMode) => {
+      const decision = decideRoute(routePreference(flag,setting),secondKey);
+      const plan = enginePlan({file:false,model:applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL,
+        retention:resolveRetention({},applicationSetting("FRAME_OF_MIND_UPLOAD_RETENTION")),available:key.present,
+        routeDecision:decision,preview:true});
+      checkReceiptAccess(plan,scan);
+      const route = plan.expected;
+      return {decision,plan,summary:{proposer:route?.proposer.engine ?? null,grader:route?.grader.engine ?? null,
+        reason:plan.reason ?? decision.basis}};
+    };
+    const baseline = previewRoute();
+    const preview = baseline.plan;
+    const routes = {default:baseline.summary,"two-engines":previewRoute("two-engines").summary,"one-engine":previewRoute("one-engine").summary};
+    const notice = routeNotice(baseline.decision);
     const {readable,path} = scan;
     const pendingMultipart = scan.readable ? pendingMultipartCount(scan.records) : null;
     const scratchReceipts = {readable,path,pendingMultipart};
@@ -173,8 +188,7 @@ program
     const keptRows = scan.readable ? scan.records.filter(row=>row.receipt.retention==="keep") : undefined;
     const count = (state:string)=>keptRows ? keptRows.filter(row=>row.receipt.state===state).length : null;
     const catalog = {path,lastKnown:true,kept:count("kept"),pending:count("pending"),unconfirmed:count("unconfirmed")};
-    checkReceiptAccess(preview,scratchReceipts);
-    const receiptBlock = anyKey && !preview.expected;
+    const routeBlocked = anyKey && !preview.expected;
     const prerequisites = {
       node: Number(process.versions.node.split(".")[0]) >= 22,
       geminiKey: key.present,
@@ -193,17 +207,18 @@ program
         })),
       ];
       writeDocument({
-        ok: !receiptBlock && checks.every(check => !check.required || check.ok), checks, commands: media.commands.map(({ command: name, capabilities }) => ({ name, capabilities })), leftovers,
+        ok: !routeBlocked && checks.every(check => !check.required || check.ok), checks, commands: media.commands.map(({ command: name, capabilities }) => ({ name, capabilities })), leftovers,
         roots: { mode: "none", file: null },
-        enginePlan:preview, catalog, scratchReceipts, largeRecordingMode, keys:{gemini:key,twelvelabs:twelve},
+        enginePlan:preview, routes, ...(notice && {routeHint:notice}), catalog, scratchReceipts, largeRecordingMode, keys:{gemini:{...key,onPurpose:key.present && key.source === "command"},
+          twelvelabs:{...twelve,onPurpose:secondKey.onPurpose}},
         key, settingsPath, artifactRoot: resolve(defaultOutputRoot()), toolVersion: VERSION,
         commit: RELEASE_COMMIT,
         cliSha256: IS_RELEASE_BUNDLE ? createHash("sha256").update(await readFile(new URL(import.meta.url))).digest("hex") : null,
       });
-      if (receiptBlock || (!anyKey && (key.commandDisabledByEnvironment || key.source === "unknown" || key.source === "command"))) process.exitCode = 1;
+      if (routeBlocked || (!anyKey && (key.commandDisabledByEnvironment || key.source === "unknown" || key.source === "command"))) process.exitCode = 1;
       return;
     }
-    if (!flags.scratch && (!prerequisites.node || !anyKey || receiptBlock)) process.exitCode = 1;
+    if (!flags.scratch && (!prerequisites.node || !anyKey || routeBlocked)) process.exitCode = 1;
     const checks = [
       ["Node >=22", prerequisites.node],
       [`GEMINI_API_KEY (${config.keyLabel()})`, prerequisites.geminiKey],
@@ -222,9 +237,13 @@ program
     if (twelve.commandDisabledByEnvironment) process.stdout.write("Key command switched off by FRAME_OF_MIND_TWELVELABS_KEY_COMMAND.\n");
     process.stdout.write(`Twelve Labs scratch receipts ${readable ? "readable" : "unreadable or unsafe"} in ${path ?? "(account folder unavailable)"}.\n`);
     process.stdout.write(`Twelve Labs uploads over 200 MB: ${largeRecordingMode}. Unfinished multipart receipts: ${pendingMultipart ?? "unknown"}.\n`);
-    for (const line of disclosure(preview)) process.stdout.write(line+"\n");
-    if (preview.reason && preview.expected) process.stdout.write(fallbackMessage(preview.reason)+"\n");
-    if (receiptBlock) process.stdout.write("Twelve Labs cannot run until its scratch receipts can be read safely.\n");
+    if (anyKey && !preview.planned) process.stdout.write("The default route needs a Gemini key.\n");
+    else for (const line of disclosure(preview)) process.stdout.write(line+"\n");
+    for (const [choice,r] of Object.entries(routes)) process.stdout.write(
+      (choice === "default" ? "Default route" : "--route "+choice)+": proposer "+(r.proposer ?? "none")+", grader "+(r.grader ?? "none")+" ("+r.reason+").\n");
+    if (notice) process.stdout.write(notice+"\n");
+    if (preview.reason && preview.reason !== baseline.decision.reason && preview.expected) process.stdout.write(fallbackMessage(preview.reason)+"\n");
+    if (routeBlocked && preview.reason === "receipts-unreadable") process.stdout.write("Twelve Labs cannot run until its scratch receipts can be read safely.\n");
     process.stdout.write(
       `Bluedot MCP: ${redactUrlForDisplay(applicationSetting("BLUEDOT_MCP_URL") || DEFAULT_BLUEDOT_MCP_URL)}\n`,
     );
@@ -357,6 +376,7 @@ program
   .option("--model <id>", `Gemini model ID, for example ${DEFAULT_GEMINI_MODEL} or gemini-pro-latest`)
   .addOption(new Option("--thinking-level <level>", "Gemini thinking level (default: provider setting)").choices(THINKING_LEVELS))
   .option("-o, --output <directory>", "Artifact root")
+  .option("--route <mode>", "Default analysis route (one-engine or two-engines)")
   .option("--proposer <engine>", "Engine that proposes candidate moments (gemini or twelvelabs)")
   .option("--grader <engine>", "Engine that grades candidate windows (gemini or twelvelabs)")
   .option("--withhold-grader-claim", "Grade each window without the proposal claim")
@@ -399,12 +419,14 @@ program
         checkRoles(flags,flags.candidates !== undefined,loaded.recipe.engines);
         const proposer = flags.candidates ? "file" : flags.proposer ?? loaded.recipe.engines?.proposer;
         const grader = flags.grader ?? loaded.recipe.engines?.grader;
+        const preference = routePreference(flags.route,config.defaultRoute(),flags,loaded.recipe.engines,!!flags.candidates);
         const gemini = config.keyReport();
         if (!flags.dryRun && gemini.source === "command" && (grader === "gemini" || proposer === "gemini" || (!grader && gemini.present))) {
           await config.providerKey();
         }
         const twelve = config.keyReport("twelvelabs");
-        if (!flags.dryRun && twelve.source === "command" && (proposer === "twelvelabs" || grader === "twelvelabs" || (!proposer && twelve.present))) {
+        const decision = decideRoute(preference,{present:twelve.present,onPurpose:twelve.source === "command"});
+        if (!flags.dryRun && decision.includeSecond && twelve.source === "command" && (proposer === "twelvelabs" || grader === "twelvelabs" || (!proposer && twelve.present))) {
           await config.providerKey("twelvelabs");
         }
         if (!flags.dryRun && !gemini.present && !twelve.present && !grader && !proposer) {
@@ -417,16 +439,19 @@ program
             throw new CliError("KEY_MISSING","Set the selected engine key before analysis.",{engine});
         }
         analyzeOptions = await buildAnalyzeOptions(meetingId, {...flags,dryRun:true}, undefined,loaded);
-        const plan = enginePlan({...flags,search:!!flags.library && !!(flags.query ?? analyzeOptions.recipe.searchQueries)?.length,file:flags.candidates !== undefined, recipe:analyzeOptions.recipe.engines,
+        analyzeOptions.routeDecision = decision;
+        const plan = enginePlan({...flags,routeDecision:decision,search:!!flags.library && !!(flags.query ?? analyzeOptions.recipe.searchQueries)?.length,file:flags.candidates !== undefined, recipe:analyzeOptions.recipe.engines,
           model:analyzeOptions.model ?? (applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL),
           retention:analyzeOptions.retention!,available:gemini.present,twelveAvailable:twelve.present,preview:true});
+        const notice = routeNotice(decision);
+        if (notice) process.stderr.write(notice+"\n");
         if (flags.dryRun) {
           const argv = program.args[0] === "analyze" ? program.args : process.argv.slice(2);
           if (twelve.present) {
             const scan = await readScratchReceipts();
             const hint = checkReceiptAccess(plan,scan,argv);
             if (hint) process.stderr.write(hint+"\n");
-            if (plan.reason) process.stderr.write(fallbackMessage(plan.reason)+"\n");
+            if (plan.reason && plan.reason !== decision.reason) process.stderr.write(fallbackMessage(plan.reason)+"\n");
             if (scan.readable && scan.records.length) plan.receiptIds = scan.records.map(row=>row.receipt.receiptId);
           }
           if (usesTwelveLabs(plan)) {
@@ -444,11 +469,13 @@ program
                   return {bytes,soundOnly,picture,duration};
                 });
             const hint = checkDirectUpload(plan, selection?.bytes, argv,selection,flags.forbidTwelvelabsMultipart);
-            if (plan.reason) process.stderr.write(fallbackMessage(plan.reason) + "\n");
+            if (plan.reason && plan.reason !== decision.reason) process.stderr.write(fallbackMessage(plan.reason) + "\n");
             if (hint) process.stderr.write(hint + "\n");
             if (plan.uploadMode === "multipart" && selection) checkGeminiUploadSize(plan,selection.bytes,MAX_RECORDING_BYTES);
           }
-          writeDocument({enginePlan:plan});
+          writeDocument({enginePlan:plan,routeReason:plan.reason ?? decision.basis,
+            keys:{gemini:{present:gemini.present,onPurpose:gemini.present && gemini.source === "command",source:gemini.source},
+              twelvelabs:{present:twelve.present,onPurpose:twelve.present && twelve.source === "command",source:twelve.source}}});
           return;
         }
         if (!plan.planned) {

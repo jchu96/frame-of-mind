@@ -8,7 +8,9 @@ One caller can use different engines to find and examine moments in a recording.
 
 ## Decision
 
-Each engine resolves its own key. Plan the route before making a provider request and name every recipient, its material and its retention policy. With both keys, Twelve Labs proposes on the selected video and operator definition. Gemini grades the selection using candidate windows, scoped context and labelled stills. A caller may reverse the order, use one engine, or supply a candidates file. Only the grader receives a proposal claim, in one escaped evidence sentence, unless the caller withholds it.
+Each engine resolves its own key. Plan the route before making a provider request and name every recipient, its material and its retention policy. With both engines selected, Twelve Labs proposes on the selected video and operator definition. Gemini grades the selection using candidate windows, scoped context and labelled stills. A caller may reverse the order, use one engine, or supply a candidates file. Only the grader receives a proposal claim, in one escaped evidence sentence, unless the caller withholds it.
+
+An upgrade must never add a recipient of footage by itself. The ordinary CLI considers an unspecified role eligible for Twelve Labs when the selected key came from its key command, a run flag or recipe selects Twelve Labs, or the caller asks for two engines. A per-run route overrides the account preference. A generic key alone remains available for explicit choices and account-owned cleanup.
 
 A default proposal failure before a valid document can move both roles to the already disclosed Gemini route. A valid empty result ends proposal. A partial result preserves validated rows and reports incomplete coverage. Explicit role selection fixes the route. Both providers use the candidates validator and grading pipeline. Edge measurements stay local.
 

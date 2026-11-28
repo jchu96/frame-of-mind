@@ -13,7 +13,7 @@
       "type":"object","required":["planned","used","expected","reason","retention"],
       "properties":{
         "planned":{"$ref":"#/definitions/nullableRoute"},"used":{"$ref":"#/definitions/nullableRoute"},
-        "expected":{"$ref":"#/definitions/nullableRoute"},"reason":{"enum":[null,"index-timeout","quota","media-limit","rate-limit","network","request-timeout","key-refused","invalid-reply","local-media-unavailable","receipts-unreadable","storage-address","storage-host-refused"]},
+        "expected":{"$ref":"#/definitions/nullableRoute"},"reason":{"enum":[null,"index-timeout","quota","media-limit","rate-limit","network","request-timeout","key-refused","invalid-reply","local-media-unavailable","receipts-unreadable","second-key-ambient","second-key-missing","storage-address","storage-host-refused"]},
         "uploadMode":{"enum":["direct","multipart"]},"graderToldClaim":{"type":"boolean"},"receiptIds":{"type":"array","items":{"type":"string"}},
         "retention":{"type":"object","required":["gemini","twelvelabs"],"properties":{"gemini":{"enum":["provider","run",null]},"twelvelabs":{"enum":["run","keep",null]}}}
       }
@@ -70,6 +70,10 @@
     "allOf": [{"$ref":"#/definitions/source"}],
     "properties": {
       "enginePlan":{"$ref":"#/definitions/enginePlan"},
+      "keys":{"type":"object","required":["gemini","twelvelabs"],"additionalProperties":{
+        "type":"object","required":["present","onPurpose","source"],"properties":{
+          "present":{"type":"boolean"},"onPurpose":{"type":"boolean"},"source":{"enum":["command","environment","dotenv","unknown","none"]}}}},
+      "routeReason":{"type":"string","description":"Reason for the previewed route."},
       "engineCalls":{"type":"array","items":{
         "type":"object","required":["role","engine","model","material","sentExtent","inferenceWindow","utc","state","result"],
         "properties":{"role":{"enum":["proposer","grader","cleanup"]},"engine":{"enum":["gemini","twelvelabs"]},"result":{"enum":["complete","partial","failed"]},"state":{"enum":["attempted","sent","unknown"]}},

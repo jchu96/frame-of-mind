@@ -134,6 +134,8 @@ Retrying does not fix depleted billing. Correct the project/quota state first.
 
 Ordinary analysis resolves `GEMINI_API_KEY` and `TWELVELABS_API_KEY` independently. Each uses its inherited environment assignment, selected reader, then literal folder assignment. Set `keyCommands.gemini` and/or `keyCommands.twelvelabs` to literal argv arrays in the private account file. The legacy `keyCommand` configures Gemini alone. Mixed forms and duplicate keys are refused. Readers receive neither engine key nor either selector.
 
+The route uses the source that supplied the key. An inherited Twelve Labs key wins credential lookup even when a reader is configured. A generic environment or folder assignment makes the engine available for an explicit role. A selected Twelve Labs key command also includes it in the default route. To choose independently of key source, add `"defaultRoute": "one-engine"` or `"defaultRoute": "two-engines"` alongside the key settings in the private account file. An ordinary clean launch reads that route setting even when key-command selectors are disabled. Override it per run with `--route`. Doctor reports a configured reader without executing it.
+
 `FRAME_OF_MIND_TWELVELABS_KEY_COMMAND` selects the second reader for a clean launch. An inherited `[]` disables that engine’s reader on every launch. A merged launch starts no readers. Doctor shows the source and state for each key without starting a reader or printing arguments. In JSON, `key` remains the Gemini report and `keys` contains both reports.
 
 ### Private local `.env`
@@ -145,7 +147,7 @@ the same JSON array through the inherited `FRAME_OF_MIND_KEY_COMMAND`. The file 
 have mode 0600 in a 0700 tool directory. A linked file is refused. See the
 [setup commands](../README.md) in the README. The CLI reads the file as application settings without expansion.
 Use `frameofmind doctor` to see the source and settings path. It checks the command without running it.
-Set `FRAME_OF_MIND_KEY_COMMAND='[]'` to skip the reader and its settings file for this launch. On a clean launch an ordinary command can then use the folder key. Doctor reports the opt-out in text and as `key.commandDisabledByEnvironment` in JSON.
+Set `FRAME_OF_MIND_KEY_COMMAND='[]'` to skip Gemini key-command lookup for this launch. On a clean launch an ordinary command can then use the folder key. Doctor reports the opt-out in text and as `key.commandDisabledByEnvironment` in JSON.
 Native Windows supports the environment and folder sources. WSL follows Linux.
 
 Node accepts operator-supplied preloads and loaders, including those in

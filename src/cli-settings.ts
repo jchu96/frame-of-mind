@@ -4,7 +4,7 @@ import { parse } from "dotenv";
 import { inheritedValue, type CliLaunch, type LaunchMode } from "./cli-launch.js";
 import { useApplicationSettings, type ApplicationSetting } from "./lib/application-settings.js";
 
-import { commandSetting, launchCommandOverride, userSettingsPath, type CommandSetting, keyVariables, type KeyEngine } from "./key-command-settings.js";
+import { accountDefaultRoute, commandSetting, launchCommandOverride, userSettingsPath, type CommandSetting, keyVariables, type KeyEngine } from "./key-command-settings.js";
 import { KeyCommandRefused, runKeyCommand } from "./key-command.js";
 
 interface KeyReport {
@@ -98,6 +98,7 @@ export function createCliSettings(launch: CliLaunch, read = readSettingsFile, pl
     keyReport(engine: KeyEngine = "gemini") { return keys[engine].keyReport(); },
     keyLabel(engine: KeyEngine = "gemini") { return keys[engine].keyLabel(); },
     providerKey(engine: KeyEngine = "gemini",timeoutMs?:number) { return keys[engine].providerKey(timeoutMs); },
+    defaultRoute() { return accountDefaultRoute(launch,platform); },
     settingsPath() { return userSettingsPath(launch.accountHome, platform); },
     commandNextStep(engine: KeyEngine = "gemini") { return keys[engine].commandNextStep(); },
   };
