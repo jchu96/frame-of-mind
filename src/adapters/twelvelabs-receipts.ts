@@ -75,6 +75,10 @@ export async function readScratchReceipts(directory?:string, create=false, inclu
   }
 }
 
+export function pendingMultipartCount(records:ReadableReceipts["records"], scope?:string) {
+  return records.filter(({receipt})=>receipt.reason==="multipart-unfinished" && (!scope || receipt.accountScope===scope)).length;
+}
+
 function accountScope(key:string) {
   return createHash("sha256").update("twelvelabs account\0").update(key).digest("hex");
 }
@@ -124,7 +128,7 @@ export class ScratchReceipts {
     for (const row of records) {
       const receipt = row.receipt;
       if (receipt.accountScope !== this.accountScope || receipt.retention === "keep") continue;
-      if (receipt.state === "unconfirmed") this.unresolved.add(receipt.operation+"-"+receipt.sentSha256);
+      if (receipt.state === "unconfirmed" || receipt.reason === "multipart-unfinished") this.unresolved.add(receipt.operation+"-"+receipt.sentSha256);
       const group = groups.get(receipt.runId) ?? [];
       group.push(row);
       groups.set(receipt.runId,group);
@@ -177,7 +181,7 @@ export class ScratchReceipts {
       if (!account) return;
       const groups = account.catalog.retryGroups;
       const kept = account.catalog.pendingKept;
-      call.copies = groups.flat().filter(r=>r.assetId || r.taskId).length + kept.length;
+      call.copies = groups.flat().filter(r=>r.reason !== "multipart-unfinished" && (r.assetId || r.taskId)).length + kept.length;
       if (!call.copies) return;
       await tell(`Retrying deletion of ${call.copies} Twelve Labs ${kept.length ? "receipted" : "scratch"} ${call.copies === 1 ? "copy" : "copies"}. No material is sent.`);
       const request:Request = (path,init) => {
@@ -242,11 +246,36 @@ export class ScratchReceipts {
   async created(receipt:CopyReceipt, id:unknown) {
     const parsed = remoteId.safeParse(id);
     if (!parsed.success) throw new ContractError("PROVIDER_REFUSED","Invalid creation response.",{engine:"twelvelabs",phase:receipt.operation,reason:"invalid-reply"});
+    if (receipt.retention==="keep") {
+      Object.assign(receipt,{assetId:parsed.data,sourceState:"present",step:"upload",state:"pending",reason:null});
+      await this.write(receipt,false);
+      return parsed.data;
+    }
     if (receipt.operation === "upload") receipt.assetId = parsed.data;
     else receipt.taskId = parsed.data;
     receipt.state = "pending"; receipt.reason = "cleanup";
     await this.write(receipt,true);
     return parsed.data;
+  }
+  async saveSession(receipt:CopyReceipt, reply:{upload_id?:unknown;asset_id?:unknown;expires_at?:unknown}) {
+    const upload = remoteId.safeParse(reply.upload_id);
+    const asset = remoteId.safeParse(reply.asset_id);
+    const expiry = z.iso.datetime({offset:true}).safeParse(reply.expires_at);
+    if (asset.success || upload.success) {
+      if (asset.success) receipt.assetId = asset.data;
+      if (upload.success) receipt.uploadId = upload.data;
+      if (expiry.success) receipt.expiresAt = expiry.data;
+      receipt.state = "pending";
+      receipt.reason = "multipart-unfinished";
+      await this.write(receipt,true);
+    }
+    if (reply.expires_at !== undefined && !expiry.success)
+      throw new ContractError("PROVIDER_REFUSED","Incomplete multipart session reply.",{engine:"twelvelabs",phase:"upload",reason:"invalid-reply"});
+    return {assetId:asset.success ? asset.data : undefined,uploadId:upload.success ? upload.data : undefined};
+  }
+  async announceHost(receipt:CopyReceipt, host:string) {
+    receipt.storageHost = host;
+    await this.write(receipt,true);
   }
   private async cleanup(copies:CopyReceipt[],request:Request,retry?:RetryProgress) {
     const tasks = copies.filter(r=>r.operation !== "upload");
@@ -256,7 +285,7 @@ export class ScratchReceipts {
       const path = receipt.operation === "upload" && receipt.assetId ? "/assets/"+receipt.assetId :
         receipt.operation !== "upload" && receipt.taskId ? "/analyze/tasks/"+receipt.taskId : undefined;
       const next = {...receipt};
-      if (path) {
+      if (path && receipt.reason !== "multipart-unfinished") {
         try {
           next.reason = await this.remove(receipt,path,request,tasks);
           next.state = next.reason === null ? "deleted" : "pending";

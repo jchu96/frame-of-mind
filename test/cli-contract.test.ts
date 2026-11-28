@@ -58,7 +58,7 @@ it("advertises the machine commands and options that ship schemas", () => {
   expect(inventory.commands.flatMap((cmd: {options: string[]}) => cmd.options)).not.toContain("--force");
   const transcribe = inventory.commands.find((cmd: { name: string }) => cmd.name === "transcribe");
   expect(transcribe.options).not.toContain("--recheck");
-  expect(inventory.commands).toContainEqual({ name: "doctor", options: ["--scratch", "--remove", "--json", "--schema-version"] });
+  expect(inventory.commands).toContainEqual({ name: "doctor", options: ["--forbid-twelvelabs-multipart", "--scratch", "--remove", "--json", "--schema-version"] });
 });
 
 it.each([

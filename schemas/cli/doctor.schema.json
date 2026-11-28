@@ -92,9 +92,10 @@
           "properties":{"proposer":{"enum":[null,"gemini","twelvelabs"]},"grader":{"enum":[null,"gemini","twelvelabs"]},"reason":{"type":"string"}}}},
       "catalog":{"type":"object","required":["path","lastKnown","kept","pending","unconfirmed"],"properties":{"path":{"type":["string","null"]},"lastKnown":{"const":true},"kept":{"type":["integer","null"]},"pending":{"type":["integer","null"]},"unconfirmed":{"type":["integer","null"]}}},
       "enginePlan":{"type":"object","required":["planned","expected","used","reason","retention","graderToldClaim"],"properties":{"used":{"type":"null"},"graderToldClaim":{"type":"boolean"}}},
+      "largeRecordingMode": {"enum":["multipart","forbidden"]},
       "scratchReceipts": {
         "type": "object", "required": ["path", "readable"], "additionalProperties": false,
-        "properties": {"path": {"type": ["string", "null"]}, "readable": {"type": "boolean"}}
+        "properties": {"path": {"type": ["string", "null"]}, "readable": {"type": "boolean"},"pendingMultipart":{"type":["integer","null"],"minimum":0}}
       },
       "settingsPath": {"type": "string"},
       "artifactRoot": {"type": "string"},
