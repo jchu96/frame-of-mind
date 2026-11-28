@@ -161,7 +161,7 @@ program
     const anyKey = key.present || twelve.present;
     const settingsPath = config.settingsPath();
     const secondKey = {present:twelve.present,onPurpose:twelve.present && twelve.source === "command"};
-    const setting = anyKey ? config.defaultRoute() : undefined;
+    const setting = config.defaultRoute();
     const scan = await readScratchReceipts();
     const previewRoute = (flag?:RouteMode) => {
       const decision = decideRoute(flag,setting,secondKey);
