@@ -91,7 +91,6 @@ export async function removeKept(row:CopyReceipt, request:LibraryRequest, now:st
     const path = "/assets/"+row.assetId;
     const removed = await request(path,{method:"DELETE"});
     if (!removed.ok && removed.status!==404) return removed.status===409 ? "linked" : "delete-refused";
-    if ((await request(path)).status!==404) return "unconfirmed-deletion";
     row.sourceState="absent";
   }
   return null;
