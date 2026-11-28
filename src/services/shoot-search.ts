@@ -1,14 +1,15 @@
-import { constants } from "node:fs";
-import { copyFile, rm, stat } from "node:fs/promises";
+import { constants, createWriteStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
+import { open, rm, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { createScratch } from "../adapters/scratch.js";
 import { entryPath, indexDetails, invalidLibraryReply, MARENGO_MODEL } from "../adapters/library-resources.js";
 import { accountScope, readScratchReceipts } from "../adapters/twelvelabs-receipts.js";
-import { LibrarySearch, searchLibrary } from "../adapters/twelvelabs-search.js";
+import { LibrarySearch, searchLibrary, type IndexedSearchSource } from "../adapters/twelvelabs-search.js";
 import { checkedTwelveRequest, twelveTransport } from "../adapters/twelvelabs.js";
 import type { CandidatesDocument } from "../domain/candidates.js";
 import { ContractError, UsageError } from "../domain/contract-error.js";
-import { enginePlan, type EnginePlan } from "../domain/engine-plan.js";
+import { enginePlan, engineReason, type EnginePlan } from "../domain/engine-plan.js";
 import type { CopyReceipt } from "../domain/engine-receipts.js";
 import { sha256File } from "../lib/files.js";
 import type { AnalyzeExecutionOptions, AnalyzeResult, VideoOnlyAnalyzeOptions } from "./analyze.js";
@@ -68,8 +69,10 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
     seconds+=r.unit==="tick" ? end*r.tick.num/r.tick.den : end*r.rate.den/r.rate.num;
   }
   await disclose("Twelve Labs receives the search query only. 0 recordings, 0 seconds, 0 bytes of media.");
-  await disclose(grader+" grades up to "+recordings+" recordings, "+seconds+" seconds, "+bytes+
+  if (grader==="Gemini") await disclose("Gemini grades up to "+recordings+" recordings, "+seconds+" seconds, "+bytes+
     " bytes, plus the scheduled stills and scoped context disclosed before grading.");
+  else await disclose("Twelve Labs grades up to "+recordings+" indexed recordings, "+seconds+
+    " seconds, 0 new recording bytes. Stills and scoped context are disclosed before grading.");
   if (!plan.graderToldClaim) await disclose("The proposal claim is withheld from the grader.");
   await disclose("Library entries stay until you delete them or the provider's index expires."+
     (grader==="Gemini" ? " Gemini upload retention: "+plan.retention.gemini+"." : ""));
@@ -85,7 +88,7 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
     if (!Array.isArray(lookup?.data) || lookup.data.length!==1 || lookup.page_info?.total_results!==1) throw invalidLibraryReply();
     const idx=indexDetails.safeParse(lookup.data[0]);
     if (!idx.success || idx.data.index_name!==options.library || !idx.data.models.some(m=>m.model_name===MARENGO_MODEL)) throw invalidLibraryReply();
-    const entries=new Map<string,Parameters<typeof searchLibrary>[1] extends Map<string,infer T> ? T : never>();
+    const entries=new Map<string,IndexedSearchSource>();
     const indexed=catalog.filter(({receipt})=>receipt.indexId===idx.data._id);
     for (const row of indexed) {
       const r=row.receipt,recording=r.recording!;
@@ -116,6 +119,8 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
   } catch (error) {
     execution.signal?.throwIfAborted();
     const fault=error instanceof ContractError ? error : invalidLibraryReply();
+    plan.reason=engineReason.safeParse(fault.details?.reason).data ?? "invalid-reply";
+    plan.used=null;
     throw new ContractError(fault.code,shootFailureMessage,{...fault.details,enginePlan:plan});
   }
   counts.unmatchedHits=outcome.unmatchedHits;
@@ -152,7 +157,13 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
       if (!localPath) { unmeasured("file-missing"); continue; }
       // The private copy pins exactly the bytes checked, through every upload and measurement.
       const video=join(scratch,"recording"+extname(localPath).toLowerCase());
-      try { await copyFile(localPath,video,constants.COPYFILE_EXCL); }
+      try {
+        const handle=await open(localPath,constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+        try {
+          if (!(await handle.stat()).isFile()) { unmeasured("fingerprint-mismatch"); continue; }
+          await pipeline(handle.createReadStream(),createWriteStream(video,{flags:"wx",mode:0o600}),{signal:execution.signal});
+        } finally { await handle.close(); }
+      }
       catch (e) {
         if (["ENOENT","ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) { unmeasured("file-missing"); continue; }
         throw e;

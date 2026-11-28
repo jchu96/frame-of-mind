@@ -35,12 +35,12 @@ export function parseSearchPage(text:string) {
   } catch { throw invalidSearchReply(); }
 }
 const evidenceOptions = {picture:"visual",sound:"audio",words:"transcription"};
-type Source = {recording:CandidateRecording;from:bigint;end?:bigint;rate:{num:number;den:number}};
+export type IndexedSearchSource = {recording:CandidateRecording;from:bigint;end?:bigint;rate:{num:number;den:number}};
 type Query = {indexId:string;queries:readonly string[];budget:number;evidence:EvidenceKind[];
   request:(path:string,init?:RequestInit)=>Promise<Response>};
 type Group = {ordinal:number;hits:Hit[];best:number};
 
-function project(clip:Record<string,unknown>,source:Source,phrase:string,ordinal:number,result:number):Hit|undefined {
+function project(clip:Record<string,unknown>,source:IndexedSearchSource,phrase:string,ordinal:number,result:number):Hit|undefined {
   if (typeof clip.rank!=="number" || !Number.isSafeInteger(clip.rank) || clip.rank<1) throw invalidSearchReply();
   const first=decimal(clip.start),last=decimal(clip.end);
   const difference=compare(last,first);
@@ -73,7 +73,7 @@ export class LibrarySearch {
 }
 
 /** Rank once per query across eligible index entries. Merge and cap only within a fingerprint. */
-export async function searchLibrary(args:Query, entries:Map<string,Source>, single?:LibrarySearch) {
+export async function searchLibrary(args:Query, entries:Map<string,IndexedSearchSource>, single?:LibrarySearch) {
   const sources=new Map<string,LibrarySearch>();
   for (const {recording} of entries.values()) {
     if (!sources.has(recording.recordingSha256)) sources.set(recording.recordingSha256,single ?? new LibrarySearch());

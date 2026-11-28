@@ -802,3 +802,44 @@ it("shoot-path-private",async()=>{
   }
   expect(JSON.stringify(await filesBelow(f.deps.receiptDirectory))).toContain("PRIVATE_SHOOT_DIRECTORY");
 });
+
+it("serves the shoot reply from analyze without a recording or context provider",async()=>{
+  const f=await shootFixture();
+  const recipe=join(f.root,"shoot-recipe.json");
+  await writeFile(recipe,JSON.stringify(f.options.recipe));
+  const {program}=await import("../src/cli-main.js");
+  const service=await import("../src/services/analyze.js");
+  vi.stubEnv("GEMINI_API_KEY","synthetic-gemini-key");
+  vi.stubEnv("TWELVELABS_API_KEY","synthetic-twelve");
+  vi.spyOn(service,"createDefaultAnalysisOrchestrator").mockImplementation(()=>new AnalysisOrchestrator(f.deps));
+  const stdout=vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  vi.spyOn(process.stderr,"write").mockImplementation(chunk=>{f.events.push(String(chunk));return true;});
+  try {
+    await program.parseAsync(["analyze","--library","rushes","--query","opening","--json",
+      "--recipe-file",recipe,"--output",f.options.outputRoot,"--max-shoot-moments","1"],{from:"user"});
+    const reply=validateCliDocument("analyze",stdout.mock.calls.map(([chunk])=>chunk).join(""));
+    expect(reply.counts).toMatchObject({hitRecordings:2,runs:2,scheduled:1,omitted:1});
+    expect(reply.enginePlan.disclosures[0]).toContain("0 bytes");
+    expect(f.uploadedBytes).toHaveLength(1);
+    const manifests=(await filesBelow(f.options.outputRoot)).filter(file=>file.path.endsWith("/manifest.json"));
+    expect(manifests).toHaveLength(2);
+    for (const {body} of manifests) {
+      const manifest=JSON.parse(body);
+      expect(manifest.enginePlan.disclosures[0]).toBe(reply.enginePlan.disclosures[0]);
+    }
+  } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
+
+it("shoot-path-private continues after one hit source fails clock verification",async()=>{
+  const f=await shootFixture();
+  const original=f.deps.withSourceRecording;
+  f.deps.withSourceRecording=async (path,...args)=>{
+    if (await readFile(path,"utf8")==="first recording") throw new Error("PRIVATE_SHOOT_NAME");
+    return original(path,...args);
+  };
+  const reply=await f.shoot();
+  expect(f.uploadedBytes).toEqual(["second recording"]);
+  expect(reply.results).toContainEqual({recordingSha256:f.first.recordingSha256,state:"failed",receiptId:f.first.receiptId});
+  expect(reply.counts).toMatchObject({runs:1,unmeasured:0,hitRecordings:2});
+  expect(JSON.stringify([reply,f.events,await filesBelow(f.options.outputRoot)])).not.toContain("PRIVATE_SHOOT_NAME");
+});
