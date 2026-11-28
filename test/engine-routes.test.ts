@@ -504,6 +504,65 @@ it("owned-delete-library limits deletion to the named receipt and confirms both 
   expect(f.account.assets.size).toBe(2);
 });
 
+it("owned-delete-library preserves an unreceipted entry and source in the same index",async()=>{
+  const f = await fixture();
+  const library = await libraryFor(f);
+  const [receipt] = await library.add("rushes",[f.video]);
+  const owned = receipt!;
+  const foreign = {_id:"e".repeat(24),asset_id:"c".repeat(24),index_id:owned.indexId!,user_metadata:{}};
+  f.account.assets.add(foreign.asset_id);
+  f.account.entries.set(foreign._id,foreign);
+
+  const before = f.account.requests.length;
+  const result = await library.delete(owned.receiptId);
+  const deletes = f.account.requests.slice(before).filter(r=>r.method==="DELETE").map(r=>r.path);
+  expect.soft(deletes).toEqual([
+    "/indexes/"+owned.indexId+"/indexed-assets/"+owned.indexedAssetId,
+    "/assets/"+owned.assetId,
+  ]);
+  expect.soft([...f.account.entries.keys()]).toContain(foreign._id);
+  expect.soft([...f.account.assets]).toContain(foreign.asset_id);
+  expect.soft([...f.account.entries.keys()]).not.toContain(owned.indexedAssetId);
+  expect.soft([...f.account.assets]).not.toContain(owned.assetId);
+  expect(result.state).toBe("deleted");
+});
+
+it("owned-delete-library confines no-library cleanup to its scratch receipts when given a borrowed copy",async()=>{
+  const f = await fixture();
+  const library = await libraryFor(f);
+  const [kept] = await library.add("rushes",[f.video]);
+  const reuse = await f.run(searchRun);
+  const borrowed = reuse.manifest.library!.find(row=>row.receiptId===kept!.receiptId)!;
+  expect(borrowed).toMatchObject({owned:false,retention:"keep",state:"kept"});
+
+  // A no-library run normally supplies only scratch receipts. Exercise the
+  // cleanup boundary with the read-only receipt returned by actual reuse.
+  const {ScratchReceipts} = await import("../src/adapters/twelvelabs-receipts.js");
+  const finish = ScratchReceipts.prototype.finish;
+  const injectBorrow = vi.spyOn(ScratchReceipts.prototype,"finish").mockImplementationOnce(function(
+    this:InstanceType<typeof ScratchReceipts>, request:Parameters<typeof finish>[0],
+  ) {
+    this.copies.push({...borrowed});
+    return finish.call(this,request);
+  });
+  const before = f.account.requests.length;
+  try {
+    const run = await f.run({candidatesFile:f.candidatesFile,grader:"twelvelabs"});
+    expect(injectBorrow).toHaveBeenCalledTimes(1);
+    const scratch = run.manifest.library!.filter(r=>r.runId===run.manifest.runId && r.owned && r.retention==="run");
+    const allowed = scratch.flatMap(r=>r.assetId ? ["/assets/"+r.assetId] : r.taskId ? ["/analyze/tasks/"+r.taskId] : []);
+    expect(allowed).toContainEqual(expect.stringMatching(/^\/assets\//));
+    expect(allowed).toContainEqual(expect.stringMatching(/^\/analyze\/tasks\//));
+    const deletes = f.account.requests.slice(before).filter(r=>r.method==="DELETE").map(r=>r.path);
+    expect.soft(deletes.slice().sort()).toEqual(allowed.sort());
+    expect.soft([...f.account.entries.keys()]).toContain(borrowed.indexedAssetId);
+    expect.soft([...f.account.assets]).toContain(borrowed.assetId);
+    expect(run.manifest.library).toContainEqual(borrowed);
+  } finally {
+    injectBorrow.mockRestore();
+  }
+});
+
 it("catalog-path-private keeps the recording name in the private catalog and caller retry only",async()=>{
   const f = await fixture();
   const marker = "PRIVATE_PATH_FIXTURE";
