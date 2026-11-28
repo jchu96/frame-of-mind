@@ -140,6 +140,13 @@ beforeAll(() => {
     recording: {unit: "video-frame", rate: {num: 30000, den: 1001}, length: "90", recordingSha256: "a".repeat(64)}}));
   writeFileSync(join(root, "broken.mp4"), "invalid");
   writeFileSync(join(root, "offline.ts"), 'globalThis.fetch = () => { throw new Error("Unexpected network request in CLI usage test"); };');
+  // The production launcher reads the account database for the settings directory.
+  writeFileSync(join(root,"fixture-account.ts"), [
+    'import * as os from "node:os";',
+    'import { mock } from "bun:test";',
+    'const original = {...os}, account = os.userInfo();',
+    'mock.module("node:os", () => ({...original, userInfo: () => ({...account, homedir: ' + JSON.stringify(oneEngineHome) + '})}));',
+  ].join("\n"));
   copyFileSync("test/fixtures/timeline-export-2997df.otio", join(root, "sequence.otio"));
   const media = (...args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-nostdin", "-f", "lavfi", "-i", ...args],
     {cwd: root, env: childEnvironment("media")});
@@ -151,7 +158,8 @@ beforeAll(() => {
 afterAll(() => rmSync(root, {recursive: true, force: true}));
 
 function invoke(args: string[],accountHome = root) {
-  const result = spawnSync("bun", ["--no-env-file", "--preload", join(root, "offline.ts"), entry, ...args], {cwd: root, encoding: "utf8",
+  const accountPreload = accountHome === oneEngineHome ? ["--preload",join(root,"fixture-account.ts")] : [];
+  const result = spawnSync("bun", ["--no-env-file", "--preload", join(root, "offline.ts"), ...accountPreload, entry, ...args], {cwd: root, encoding: "utf8",
     env: {...childEnvironment("media"), HOME: accountHome, TMPDIR: root, GEMINI_API_KEY: "fixture",
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", FRAME_OF_MIND_KEY_COMMAND: "[]"}});
   if (result.error) throw result.error;
