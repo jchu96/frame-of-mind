@@ -24,6 +24,32 @@ function unsafe() {
 function missing() {
   return new ContractError("PROVIDER_LIMIT",directUploadHint,{engine:"twelvelabs",phase:"upload",reason:"media-limit"});
 }
+function refusedIPv4(first:number, second:number, third:number, fourth:number) {
+  return first===127 || first===10 || (first===172 && second>=16 && second<=31) ||
+    (first===192 && second===168) || (first===169 && second===254) ||
+    (first===100 && second>=64 && second<=127) || (first===0 && second===0 && third===0 && fourth===0);
+}
+
+function refusedStorageHost(url:URL) {
+  if (url.protocol!=="https:") return true;
+  // URL canonicalizes IPv4 numbers and emits compressed, lowercase IPv6 literals.
+  const name = url.hostname.replace(/\.+$/,"");
+  if (name.startsWith("[")) {
+    const ip = name.slice(1,-1);
+    const mapped = /^::ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(ip);
+    if (mapped) {
+      const high = parseInt(mapped[1]!,16), low = parseInt(mapped[2]!,16);
+      return refusedIPv4(high>>>8,high&255,low>>>8,low&255);
+    }
+    const first = parseInt(ip.split(":")[0] || "0",16);
+    return ip==="::" || ip==="::1" || (first&0xfe00)===0xfc00 || (first&0xffc0)===0xfe80;
+  }
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(name)) {
+    const [first,second,third,fourth] = name.split(".").map(Number);
+    return refusedIPv4(first!,second!,third!,fourth!);
+  }
+  return !name.includes(".") || /\.(localhost|local|internal)$/.test(name);
+}
 const jsonPost = (body:unknown):RequestInit=>({method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
 
 /** Engine control requests and signed storage PUTs use separate transports. */
@@ -36,7 +62,7 @@ export async function prepareMultipart(blob:Blob, name:string, receipt:CopyRecei
   const {assetId,uploadId} = await receipts.saveSession(receipt,fields.data);
   const initial = fields.data.upload_urls;
   if (!Array.isArray(initial) || !initial.some(entry=>typeof entry?.url === "string" &&
-      URL.canParse(entry.url) && new URL(entry.url).protocol === "https:")) throw missing();
+      URL.canParse(entry.url))) throw missing();
   if (!assetId || !uploadId) throw invalid();
   const layout = geometry.safeParse(response);
   if (!layout.success || Math.ceil(blob.size/layout.data.chunk_size) !== layout.data.total_chunks) throw invalid();
@@ -58,7 +84,9 @@ export async function prepareMultipart(blob:Blob, name:string, receipt:CopyRecei
       seen.add(index);
       let url:URL, decoded:string;
       try { url = new URL(address.url); decoded = decodeURIComponent(address.url); } catch { throw unsafe(); }
-      if (url.protocol !== "https:" || url.hostname === "api.twelvelabs.io" || url.username || url.password || url.hash || url.host.length > 260 ||
+      if (refusedStorageHost(url))
+        throw new ContractError("PROVIDER_REFUSED","Twelve Labs supplied a refused storage host.",{engine:"twelvelabs",phase:"upload",reason:"storage-host-refused"});
+      if (url.hostname.replace(/\.+$/,"") === "api.twelvelabs.io" || url.username || url.password || url.hash || url.host.length > 260 ||
           keys.some(key=>key && (address.url.includes(key) || decoded.includes(key)))) throw unsafe();
       host ??= url.host;
       if (url.host !== host) throw unsafe();

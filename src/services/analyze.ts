@@ -685,7 +685,7 @@ export class AnalysisOrchestrator {
         } catch (error) {
           const reason = error instanceof ContractError && engineReason.safeParse(error.details?.reason).data;
           if (!reason || execution.signal?.aborted) throw error;
-          if (!defaultDualRoute(plan))
+          if (reason==="storage-host-refused" || !defaultDualRoute(plan))
             throw new ContractError(error.code,error.message,{...error.details,retryWith:geminiRetry(retryArgv,!!fileRows)});
           fallbackPlan(plan,reason);
           route = plan.used!;
@@ -1081,7 +1081,7 @@ export class AnalysisOrchestrator {
           } catch (error) {
             const reason = error instanceof ContractError && engineReason.safeParse(error.details?.reason).data;
             if (!reason || execution.signal?.aborted) throw error;
-            if (!defaultDualRoute(plan)) throw new ContractError(error.code,error.message,{...error.details,retryWith:geminiRetry(retryArgv,false)});
+            if (reason==="storage-host-refused" || !defaultDualRoute(plan)) throw new ContractError(error.code,error.message,{...error.details,retryWith:geminiRetry(retryArgv,false)});
             fallbackPlan(plan,reason);
             await tellRoute(fallbackMessage(reason));
             return measured("proposer",window,proposeOnce);
