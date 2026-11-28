@@ -32,6 +32,7 @@ async function fixture(decodeSpeechEnvelope?:import("../src/services/analyze.js"
   const events: string[] = [];
   account.onRequest = () => { events.push("wire:twelvelabs"); };
   const geminiRequests: string[] = [];
+  const uploadedBytes: string[] = [];
   const geminiFiles = new Set<string>();
   const model = "gemini-fixture";
   const moments = [1,7,14].map(n => ({start:"00:00:" + String(n).padStart(2,"0"),end:"00:00:" + String(n+2).padStart(2,"0"),
@@ -43,8 +44,9 @@ async function fixture(decodeSpeechEnvelope?:import("../src/services/analyze.js"
     return {text:JSON.stringify(wire.includes("Index fixture.") ? {matchNotes:"Fixture.",moments} : {...verdict,...(wire.includes("placement") && {placement:account.placement})})};
   }});
   const media: AnalysisVideoAnalyzer = {
-    model, async upload() {
+    model, async upload(path) {
       events.push("wire:gemini");
+      uploadedBytes.push(await readFile(path,"utf8"));
       const name = "files/fixture" + (geminiFiles.size + 1);
       geminiFiles.add(name);
       return {name,uri:"https://generativelanguage.googleapis.com/v1beta/" + name,state:"ACTIVE",mimeType:"video/mp4"};
@@ -73,7 +75,7 @@ async function fixture(decodeSpeechEnvelope?:import("../src/services/analyze.js"
   const run = (overrides:Record<string,unknown>={}) => new AnalysisOrchestrator(deps).analyze({...options,...overrides},{
     progress:{report:event=>{if(event.message) events.push(event.message)}},
   });
-  return {run,account,events,geminiRequests,candidatesFile,root,video,deps};
+  return {run,account,events,geminiRequests,uploadedBytes,candidatesFile,root,video,deps,options};
 }
 
 it.each([
@@ -684,4 +686,118 @@ it("merges adjacent hits in source order and records each phrase's budget and ra
   expect(run.manifest.search?.queries).toEqual([1,2].map(ordinal=>({ordinal,budget:2,evidenceKinds:["sound"],returned:2,kept:2,gradedWindows:1})));
   expect(run.analysis.items[0]?.proposalMembers?.map(m=>m.id)).toEqual(["hit-1-2","hit-1-1"]);
   expect(run.manifest.search?.windows[0]?.members.map(m=>m.rank)).toEqual([1,2]);
+});
+
+async function shootFixture() {
+  const block = new Float32Array(2000).fill(-90);
+  block.fill(-10,500,1100);
+  const f = await fixture(async()=>({startMs:0,blocks:[block.subarray(0,1000),block.subarray(1000)],length:block.length}));
+  const library = await libraryFor(f);
+  const paths = await Promise.all(["a","b","c"].map(async (sub,i)=>{
+    const dir = join(f.root,"PRIVATE_SHOOT_DIRECTORY",sub);
+    await mkdir(dir,{recursive:true});
+    const path = join(dir,"PRIVATE_SHOOT_NAME.mp4");
+    await writeFile(path,["first recording","second recording","third recording"][i]!);
+    return path;
+  }));
+  const entries = await library.add("rushes",paths);
+  const [first,second,third] = entries;
+  if (!first || !second || !third) throw new Error("Incomplete fixture library");
+  f.account.searchRows = video_id=>video_id===third.indexedAssetId ? [] : [{video_id,rank:1,start:4,end:13}];
+  const reset = () => {
+    f.events.length = f.geminiRequests.length = f.uploadedBytes.length = 0;
+    f.account.requests.length = f.account.requestMediaBytes.length = 0;
+  };
+  reset();
+  const shoot = (overrides:Partial<typeof f.options> & {grader?:string;proposer?:string;maxShootMoments?:number}={}) =>
+    new AnalysisOrchestrator(f.deps).analyzeShoot({...f.options,video:undefined,library:"rushes",query:["opening"],
+      snapSettings:{gapMs:250,windowMs:1000},...overrides},{progress:{report:event=>{if(event.message) f.events.push(event.message)}}});
+  return {...f,paths,library,first,second,third,shoot,reset};
+}
+
+it.each(["file-missing","fingerprint-mismatch"])("whole-shoot-three-recordings %s",async reason=>{
+  const f=await shootFixture();
+  if (reason==="file-missing") await rm(f.paths[1]!);
+  else await writeFile(f.paths[1]!,"replacement bytes");
+  const reply=await f.shoot();
+  expect(f.uploadedBytes).toEqual(["first recording"]);
+  expect(f.account.requestMediaBytes.every(bytes=>bytes===0)).toBe(true);
+  expect(reply.counts).toMatchObject({hitRecordings:2,runs:1,unmeasured:1});
+  expect(reply.results).toContainEqual({recordingSha256:f.second.recordingSha256,state:"unmeasured",reason});
+  expect(reply.candidatesByFingerprint[f.second.recordingSha256]).toMatchObject({
+    recording:f.second.recording,candidates:[{start:100,end:325,precisionMs:{start:9000,end:9000},basis:{start:"search-hit",end:"search-hit"}}]});
+  expect(reply.candidatesByFingerprint).not.toHaveProperty(f.third.recordingSha256);
+  const analyses=(await filesBelow(f.options.outputRoot)).filter(file=>file.path.endsWith("/analysis.json"));
+  expect(analyses).toHaveLength(1);
+  const item=JSON.parse(analyses[0]!.body).items[0];
+  expect(item.resolvedEdges).toMatchObject({start:{status:"measured"},endExclusive:{status:"measured"}});
+  expect(item.proposal.chain).toHaveLength(2);
+});
+
+it("shoot-groups-by-fingerprint",async()=>{
+  const f=await shootFixture();
+  const alias=join(f.root,"also-first.mp4");
+  await writeFile(alias,"first recording");
+  await f.library.add("rushes",[alias]);
+  f.reset();
+  const foreign="eeeeeeeeeeeeeeeeeeeeeeee";
+  f.account.searchRows=video_id=>video_id===f.first.indexedAssetId ?
+    [{video_id:foreign,rank:1,start:0,end:4},{video_id,rank:2,start:4,end:8}] :
+    video_id===f.second.indexedAssetId ? [{video_id,rank:3,start:8,end:12}] : [];
+  const reply=await f.shoot({maxIncidents:2});
+  expect(Object.keys(reply.candidatesByFingerprint).sort()).toEqual([f.first.recordingSha256,f.second.recordingSha256].sort());
+  expect(reply.candidatesByFingerprint[f.first.recordingSha256]?.candidates).toMatchObject([{start:100,end:200}]);
+  expect(reply.candidatesByFingerprint[f.second.recordingSha256]?.candidates).toMatchObject([{start:200,end:300}]);
+  expect(reply.counts).toMatchObject({hitRecordings:2,unmatchedHits:1});
+  expect(f.events.filter(line=>/unmatched/i.test(line))).toHaveLength(1);
+  const searches=f.account.requests.filter(row=>row.path==="/search");
+  expect(searches).toHaveLength(1);
+  expect(new Map<string,string>(JSON.parse(searches[0]!.body)).get("filter")).toContain(f.first.indexedAssetId);
+  expect(JSON.stringify([reply,f.events,f.account.requests,f.geminiRequests,await filesBelow(f.options.outputRoot)])).not.toContain(foreign);
+});
+
+it.each([undefined,"gemini","twelvelabs"])("shoot-search-no-fallback on grader %s",async grader=>{
+  const f=await shootFixture();
+  for (const [reason,status] of [["index-timeout",0],["network",503],["request-timeout",408],
+    ["quota",402],["rate-limit",429],["key-refused",401],["media-limit",413],["invalid-reply",400]] as const) {
+    f.reset();
+    f.account.indexing=status===0;
+    f.account.searchResponse=status ? ()=>Response.json({},{status}) : undefined;
+    const error=await f.shoot({grader}).then(()=>undefined,e=>e);
+    expect(f.uploadedBytes,reason).toEqual([]);
+    expect(f.account.requestMediaBytes.filter(Boolean),reason).toEqual([]);
+    expect(f.geminiRequests,reason).toEqual([]);
+    expect(error,reason).toMatchObject({details:{reason}});
+    expect(error.message).toContain("analyze --video FILE");
+  }
+});
+
+it("shoot-disclosure-before-request",async()=>{
+  const f=await shootFixture();
+  f.account.searchRows=video_id=>video_id===f.third.indexedAssetId ? [] :
+    [{video_id,rank:video_id===f.first.indexedAssetId ? 1 : 2,start:4,end:13}];
+  const reply=await f.shoot({maxShootMoments:1});
+  const firstWire=f.events.findIndex(line=>line.startsWith("wire:"));
+  const firstGrade=f.events.indexOf("wire:gemini");
+  const beforeSearch=f.events.slice(0,firstWire).join("\n");
+  expect(beforeSearch).toMatch(/Twelve Labs.*0 recordings.*0 (?:s|seconds).*0 bytes/i);
+  expect(beforeSearch).toMatch(/Gemini.*up to 3 recordings.*60 (?:s|seconds).*46 bytes/i);
+  expect(f.events.slice(firstWire,firstGrade).join("\n")).toMatch(/Gemini.*15 bytes/i);
+  expect(f.account.requestMediaBytes.filter(Boolean)).toEqual([]);
+  expect(f.uploadedBytes).toEqual(["first recording"]);
+  expect(f.geminiRequests).toHaveLength(1);
+  expect(reply.counts.hitRecordings).toBe(2);
+  expect(Object.keys(reply.candidatesByFingerprint)).toHaveLength(2);
+});
+
+it("shoot-path-private",async()=>{
+  const f=await shootFixture();
+  await rm(f.paths[1]!);
+  const reply=await f.shoot();
+  const files=await filesBelow(f.options.outputRoot);
+  expect(files.some(row=>row.path.endsWith("/manifest.json"))).toBe(true);
+  for (const marker of ["PRIVATE_SHOOT_DIRECTORY","PRIVATE_SHOOT_NAME",f.root]) {
+    expect(JSON.stringify([reply,files.map(row=>row.body),f.events,f.account.requests,f.geminiRequests])).not.toContain(marker);
+  }
+  expect(JSON.stringify(await filesBelow(f.deps.receiptDirectory))).toContain("PRIVATE_SHOOT_DIRECTORY");
 });
