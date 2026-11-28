@@ -53,8 +53,12 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
   };
   plan.disclosures=lines;
   const ledger=await readScratchReceipts(deps.receiptDirectory);
-  if (!ledger.readable) throw new ContractError("CAPABILITY_MISSING",shootFailureMessage,
-    {engine:"twelvelabs",reason:"receipts-unreadable",phase:"prepare",sent:false});
+  if (!ledger.readable) {
+    plan.reason="receipts-unreadable";
+    plan.used=null;
+    throw new ContractError("CAPABILITY_MISSING",shootFailureMessage,
+      {engine:"twelvelabs",reason:plan.reason,phase:"prepare",sent:false,enginePlan:plan});
+  }
   const scope=accountScope(key);
   const catalog=ledger.records.filter(({receipt:r})=>r.accountScope===scope && r.library===options.library &&
     r.retention==="keep" && r.model===MARENGO_MODEL && r.step!=="delete" && r.recording && r.indexedAssetId && r.indexId);

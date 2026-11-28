@@ -703,6 +703,15 @@ async function shootFixture() {
   const entries = await library.add("rushes",paths);
   const [first,second,third] = entries;
   if (!first || !second || !third) throw new Error("Incomplete fixture library");
+  const samples = new Map(entries.map((entry,i)=>[entry.recordingSha256,{
+    path:paths[i]!,bytes:["first recording","second recording","third recording"][i]!,
+  }]));
+  const proposeSample = async (hash:string) => {
+    const sample=samples.get(hash);
+    if (!sample || await readFile(sample.path,"utf8")!==sample.bytes) throw new Error("Unknown fixture recording");
+    return f.run({video:sample.path,proposer:"gemini",grader:"gemini"});
+  };
+  Object.assign(fetch,{inMemoryShootProposal:proposeSample});
   f.account.searchRows = video_id=>video_id===third.indexedAssetId ? [] : [{video_id,rank:1,start:4,end:13}];
   const reset = () => {
     f.events.length = f.geminiRequests.length = f.uploadedBytes.length = 0;
@@ -712,8 +721,16 @@ async function shootFixture() {
   const shoot = (overrides:Partial<typeof f.options> & {grader?:string;proposer?:string;maxShootMoments?:number}={}) =>
     new AnalysisOrchestrator(f.deps).analyzeShoot({...f.options,video:undefined,library:"rushes",query:["opening"],
       snapSettings:{gapMs:250,windowMs:1000},...overrides},{progress:{report:event=>{if(event.message) f.events.push(event.message)}}});
-  return {...f,paths,library,first,second,third,shoot,reset};
+  return {...f,paths,library,first,second,third,shoot,reset,proposeSample};
 }
+
+it("records bytes and a proposal request when its stand-in analyzes one fixture recording",async()=>{
+  const f=await shootFixture();
+  await f.proposeSample(f.third.recordingSha256);
+  expect(f.uploadedBytes).toEqual(["third recording"]);
+  expect(f.geminiRequests.some(request=>request.includes("Index fixture."))).toBe(true);
+  expect(f.account.requests).toEqual([]);
+});
 
 it.each(["file-missing","fingerprint-mismatch"])("whole-shoot-three-recordings %s",async reason=>{
   const f=await shootFixture();
@@ -771,6 +788,24 @@ it.each([undefined,"gemini","twelvelabs"])("shoot-search-no-fallback on grader %
     expect(error,reason).toMatchObject({details:{reason}});
     expect(error.message).toContain("analyze --video FILE");
   }
+  f.reset();
+  const search = await import("../src/adapters/twelvelabs-search.js");
+  const {ContractError} = await import("../src/domain/contract-error.js");
+  f.account.indexing=false;
+  const unavailable=vi.spyOn(search,"searchLibrary").mockRejectedValueOnce(
+    new ContractError("CAPABILITY_MISSING","Fixture media unavailable.",{reason:"local-media-unavailable"}));
+  try {
+    await expect(f.shoot({grader})).rejects.toMatchObject({message:expect.stringContaining("analyze --video FILE"),
+      details:{reason:"local-media-unavailable",enginePlan:{used:null,reason:"local-media-unavailable"}}});
+    expect(f.uploadedBytes).toEqual([]);
+    expect(f.geminiRequests).toEqual([]);
+    expect(f.account.requestMediaBytes.filter(Boolean)).toEqual([]);
+  } finally { unavailable.mockRestore(); }
+  await writeFile(join(f.deps.receiptDirectory,"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.json"),"invalid");
+  f.reset();
+  await expect(f.shoot({grader})).rejects.toMatchObject({message:expect.stringContaining("analyze --video FILE"),
+    details:{reason:"receipts-unreadable",sent:false}});
+  expect(f.events.filter(line=>line.startsWith("wire:"))).toEqual([]);
 });
 
 it("shoot-disclosure-before-request",async()=>{
@@ -797,9 +832,9 @@ it("shoot-path-private",async()=>{
   const reply=await f.shoot();
   const files=await filesBelow(f.options.outputRoot);
   expect(files.some(row=>row.path.endsWith("/manifest.json"))).toBe(true);
-  for (const marker of ["PRIVATE_SHOOT_DIRECTORY","PRIVATE_SHOOT_NAME",f.root]) {
-    expect(JSON.stringify([reply,files.map(row=>row.body),f.events,f.account.requests,f.geminiRequests])).not.toContain(marker);
-  }
+  const surfaces={reply,files:files.map(row=>row.body),events:f.events,libraryRequests:f.account.requests,graderRequests:f.geminiRequests};
+  for (const marker of ["PRIVATE_SHOOT_DIRECTORY","PRIVATE_SHOOT_NAME",f.root])
+    expect(Object.keys(surfaces).filter(key=>JSON.stringify(surfaces[key as keyof typeof surfaces]).includes(marker)),marker).toEqual([]);
   expect(JSON.stringify(await filesBelow(f.deps.receiptDirectory))).toContain("PRIVATE_SHOOT_DIRECTORY");
 });
 
