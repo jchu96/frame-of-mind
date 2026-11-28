@@ -73,7 +73,7 @@ async function fixture(account:TwelveLabsAccount = new TwelveLabsAccount(), deco
   const run = (overrides:Record<string,unknown>={}) => new AnalysisOrchestrator(deps).analyze({...options,...overrides},{
     progress:{report:event=>{if(event.message) events.push(event.message)}},
   });
-  return {run,account,events,geminiRequests,candidatesFile,root,video,deps};
+  return {run,account,events,geminiRequests,candidatesFile,root,video,deps,recipe:options.recipe};
 }
 
 it.each([
@@ -539,7 +539,10 @@ it.each(["redirect","changed-host","insecure"])("pieces-only-to-session-addresse
   const failure = await f.run({proposer:"twelvelabs"}).catch(e=>e);
   expect(account.wire.filter(r=>!r.url.startsWith("https://api.twelvelabs.io/") &&
     !account.sessions[0]?.reply.upload_urls.some(u=>u.url === r.url && new URL(u.url).origin === "https://storage.invalid"))).toEqual([]);
-  expect(failure).toMatchObject({details:{reason:mode === "insecure" ? "storage-host-refused" : "storage-address"}});
+  if (mode === "insecure") {
+    expect(failure).toMatchObject({details:{reason:"storage-host-refused",phase:"prepare",sent:false,
+      retryWith:expect.arrayContaining(["--proposer","gemini","--grader","gemini"])}});
+  } else expect(failure).toMatchObject({details:{reason:"storage-address"}});
   expect(await savedCopies(f.deps.receiptDirectory)).toContainEqual(expect.objectContaining({state:"pending",uploadId:expect.any(String)}));
 });
 
@@ -935,13 +938,37 @@ it("counts an abandoned library upload in live and local listings and doctor",as
   } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
 });
 
-it("storage-host-refused stops the default route before either engine receives media",async()=>{
+it("storage-host-refused announces the default fallback before Gemini receives the recording",async()=>{
   const account = new MultipartAccount();
   account.changeReply = reply=>{for (const address of reply.upload_urls) address.url=address.url.replace("storage.invalid","fixture.internal");};
   const f = await fixture(account);
   await truncate(f.video,200_000_001);
-  const result=await f.run().catch(error=>error);
-  expect(account.parts).toHaveLength(0);
-  expect(f.events).not.toContain("wire:gemini");
-  expect(result).toMatchObject({details:{reason:"storage-host-refused",phase:"prepare",sent:false}});
+  const {program} = await import("../src/cli-main.js");
+  const service = await import("../src/services/analyze.js");
+  vi.stubEnv("GEMINI_API_KEY","synthetic-gemini-key");
+  vi.stubEnv("TWELVELABS_API_KEY","synthetic-twelve");
+  const stdout = vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  vi.spyOn(process.stderr,"write").mockImplementation(chunk=>{f.events.push(String(chunk)); return true;});
+  vi.spyOn(service,"analyzeMeeting").mockImplementation((options,execution)=>
+    new AnalysisOrchestrator(f.deps).analyze({...options,recipe:f.recipe},execution));
+  try {
+    await program.parseAsync(["analyze","--json","--source","none","--video",f.video,"--output",join(f.root,"cli"),
+      "--no-calibrate","--no-derived-transcript","--no-screenshots"],{from:"user"});
+    const notice = "Twelve Labs could not propose (storage-host-refused). Using Gemini to propose and grade. No recording bytes were sent to Twelve Labs.";
+    const announcement = f.events.findIndex(line=>line.includes(notice));
+    expect(announcement).toBeGreaterThanOrEqual(0);
+    expect(f.events.indexOf("wire:gemini")).toBeGreaterThan(announcement);
+    expect(account.wire.map(request=>request.url)).toEqual([sessionEndpoint]);
+    expect(account.parts).toHaveLength(0);
+    const reply = validateCliDocument("analyze",stdout.mock.calls.map(([chunk])=>chunk).join(""));
+    expect(reply.warnings).toContain(notice);
+    expect(reply.enginePlan).toMatchObject({reason:"storage-host-refused",planned:{proposer:{engine:"twelvelabs"},grader:{engine:"gemini"}},
+      used:{proposer:{engine:"gemini"},grader:{engine:"gemini"}}});
+    for (const role of ["proposer","grader"])
+      expect(reply.engineCalls).toContainEqual(expect.objectContaining({role,engine:"gemini",state:"sent"}));
+    expect(reply.library).toMatchObject([{state:"pending",reason:"multipart-unfinished",uploadId:account.sessions[0]!.reply.upload_id}]);
+    const manifest = JSON.parse(await readFile(join(reply.runFolder,"manifest.json"),"utf8"));
+    expect(manifest.enginePlan).toEqual(reply.enginePlan);
+    expect(manifest.library).toEqual(reply.library);
+  } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
 });

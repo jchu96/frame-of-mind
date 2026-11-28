@@ -685,11 +685,15 @@ export class AnalysisOrchestrator {
         } catch (error) {
           const reason = error instanceof ContractError && engineReason.safeParse(error.details?.reason).data;
           if (!reason || execution.signal?.aborted) throw error;
-          if (reason==="storage-host-refused" || !defaultDualRoute(plan))
+          if (!defaultDualRoute(plan))
             throw new ContractError(error.code,error.message,{...error.details,retryWith:geminiRetry(retryArgv,!!fileRows)});
           fallbackPlan(plan,reason);
           route = plan.used!;
-          await tellRoute(fallbackMessage(reason));
+          const message = fallbackMessage(reason);
+          if (reason === "storage-host-refused" && preparationDetails()) {
+            await report(progress,{kind:"warning",stage:"fetching_context",
+              message:message+" No recording bytes were sent to Twelve Labs."});
+          } else await tellRoute(message);
           if (reason === "media-limit") await tellRoute(error.message);
         }
       }
@@ -1081,7 +1085,7 @@ export class AnalysisOrchestrator {
           } catch (error) {
             const reason = error instanceof ContractError && engineReason.safeParse(error.details?.reason).data;
             if (!reason || execution.signal?.aborted) throw error;
-            if (reason==="storage-host-refused" || !defaultDualRoute(plan)) throw new ContractError(error.code,error.message,{...error.details,retryWith:geminiRetry(retryArgv,false)});
+            if (!defaultDualRoute(plan)) throw new ContractError(error.code,error.message,{...error.details,retryWith:geminiRetry(retryArgv,false)});
             fallbackPlan(plan,reason);
             await tellRoute(fallbackMessage(reason));
             return measured("proposer",window,proposeOnce);
