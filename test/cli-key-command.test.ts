@@ -252,13 +252,19 @@ describe.skipIf(process.platform === "win32")("CLI key command", () => {
     const path = join(dirname(settings), "scratch-receipts");
     mkdirSync(path, {recursive:true,mode:0o700});
     const file = join(path, "11111111-1111-4111-8111-111111111111.json");
-    if (!readable) writeFileSync(file, "private-receipt-fixture", {mode:0o600});
+    const id = "11111111-1111-4111-8111-111111111111";
+    const past = "2001-01-01T00:00:00Z";
+    const receipt = {receiptId:id,operationId:id,runId:"fixture",engine:"twelvelabs",operation:"upload",accountScope:"a".repeat(64),
+      recordingSha256:"b".repeat(64),sentSha256:"b".repeat(64),sentSpan:["0","1"],owned:true,retention:"run",retentionSource:"default",
+      assetId:"c".repeat(24),uploadId:"d".repeat(24),expiresAt:past,createdAt:past,checkedAt:past,deletedAt:null,
+      state:"pending",reason:"multipart-unfinished"};
+    writeFileSync(file, readable ? JSON.stringify({receipt,pid:null,host:"fixture"}) : "private-receipt-fixture",{mode:0o600});
     const env = {GEMINI_API_KEY:"private-gemini-fixture",TWELVELABS_API_KEY:"private-twelve-fixture"};
     try {
       const json = run(["doctor","--json"],env);
       const text = run(["doctor"],env);
       const report = validateCliDocument("doctor",json.out);
-      expect(report.scratchReceipts).toEqual({path,readable});
+      expect(report.scratchReceipts).toEqual({path,readable,pendingMultipart:readable ? 1 : null});
       expect(text.out).toContain(path);
       expect(text.out).toMatch(readable ? /receipts.*\breadable\b/i : /receipts.*unreadable/i);
       if (!readable) expect(report.enginePlan).toMatchObject({reason:"receipts-unreadable",expected:{proposer:{engine:"gemini"}}});
