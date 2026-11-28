@@ -204,9 +204,9 @@ export class ScratchReceipts {
       receipt.reason = "multipart-unfinished";
       await this.write(receipt,true);
     }
-    if (!asset.success || !upload.success || !expiry.success)
+    if (reply.expires_at !== undefined && !expiry.success)
       throw new ContractError("PROVIDER_REFUSED","Incomplete multipart session reply.",{engine:"twelvelabs",phase:"upload",reason:"invalid-reply"});
-    return {assetId:asset.data,uploadId:upload.data};
+    return {assetId:asset.success ? asset.data : undefined,uploadId:upload.success ? upload.data : undefined};
   }
   async announceHost(receipt:CopyReceipt, host:string) {
     receipt.storageHost = host;

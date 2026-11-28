@@ -258,7 +258,10 @@ it("pieces-forbidden refuses a chosen route and falls back on the default route 
 
 it.each(["chosen","default"])("missing multipart addresses use the existing %s route refusal or fallback",async route=>{
   const account = new MultipartAccount();
-  account.changeReply = reply=>{reply.upload_urls = [];};
+  account.changeReply = reply=>{
+    reply.upload_urls = [];
+    if (route === "default") Object.assign(reply,{chunk_size:undefined,total_chunks:undefined,expires_at:undefined});
+  };
   const f = await fixture(account);
   await truncate(f.video,200_000_001);
   if (route === "chosen") {

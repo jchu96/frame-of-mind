@@ -7,7 +7,8 @@ import type { ScratchReceipts } from "./twelvelabs-receipts.js";
 
 type Api = (path:string, init?:RequestInit, creation?:CopyReceipt)=>Promise<unknown>;
 const endpoint = "/assets/multipart-uploads";
-const sessionFields = z.object({upload_id:z.unknown(),asset_id:z.unknown(),expires_at:z.unknown()});
+const sessionFields = z.object({upload_id:z.unknown().optional(),asset_id:z.unknown().optional(),expires_at:z.unknown().optional(),
+  upload_urls:z.unknown().optional()});
 const geometry = z.object({chunk_size:z.int().positive(),total_chunks:z.int().positive(),
   upload_headers:z.record(z.string(),z.string()).optional()});
 const addresses = z.object({upload_urls:z.array(z.object({
@@ -33,6 +34,10 @@ export async function prepareMultipart(blob:Blob, name:string, receipt:CopyRecei
   const fields = sessionFields.safeParse(response);
   if (!fields.success) throw invalid();
   const {assetId,uploadId} = await receipts.saveSession(receipt,fields.data);
+  const initial = fields.data.upload_urls;
+  if (!Array.isArray(initial) || !initial.some(entry=>typeof entry?.url === "string" &&
+      URL.canParse(entry.url) && new URL(entry.url).protocol === "https:")) throw missing();
+  if (!assetId || !uploadId) throw invalid();
   const layout = geometry.safeParse(response);
   if (!layout.success || Math.ceil(blob.size/layout.data.chunk_size) !== layout.data.total_chunks) throw invalid();
   const {chunk_size:chunkSize,total_chunks:total} = layout.data;
