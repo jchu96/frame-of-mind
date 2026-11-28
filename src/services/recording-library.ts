@@ -6,7 +6,7 @@ import { DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, libraryLimitHint, libraryP
 import type { CopyReceipt } from "../domain/engine-receipts.js";
 import { inspectResources, removeKept } from "../adapters/library-resources.js";
 import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
-import { pendingMultipartCount, readScratchReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
+import { accountScope, pendingMultipartCount, readLibraryListReceipts, readScopedListReceipts, readScratchReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
 import { createRunId, mimeForPath, sha256File } from "../lib/files.js";
 import { withMediaTransfer } from "../lib/media-transfer.js";
 import { withSourceRecording } from "./source-recording.js";
@@ -19,16 +19,21 @@ type Dependencies = {
 const unreadable = () => new ContractError("CAPABILITY_MISSING","Private library receipts are unreadable.",
   {engine:"twelvelabs",reason:"receipts-unreadable",phase:"prepare",sent:false});
 
+function listEntry<T extends {accountScope?:string}>(receipt:T, scope:string|undefined) {
+  const ownedByKeyInUse = receipt.accountScope && scope ? receipt.accountScope === scope : "unknown" as const;
+  return {...receipt,ownedByKeyInUse};
+}
+
 export class RecordingLibrary {
   constructor(private readonly deps:Dependencies) {}
   private get now() { return this.deps.now ?? (()=>new Date().toISOString()); }
-  private async account(create=false) {
+  private async account(create=false, read=readScratchReceipts) {
     if (!this.deps.key) throw new ContractError("KEY_MISSING","Set the Twelve Labs key.",{engine:"twelvelabs"});
-    const ledger = await readScratchReceipts(this.deps.receiptDirectory,create,true);
+    const ledger = await read(this.deps.receiptDirectory,create,true);
     if (!ledger.readable) throw unreadable();
     const catalog = new ScratchReceipts(ledger,this.deps.key,(this.deps.createRunId ?? createRunId)(),this.now);
     const records = ledger.records.map(r=>r.receipt).filter(r=>r.retention==="keep" && r.accountScope===catalog.accountScope);
-    return {catalog,request:twelveTransport(this.deps.key),records};
+    return {catalog,request:twelveTransport(this.deps.key),records,ledger};
   }
   add(name:string,files:string[],forbidMultipart=false) {
     return withMediaTransfer(async()=>{
@@ -74,10 +79,14 @@ export class RecordingLibrary {
     });
   }
   async list(local:boolean) {
-    const ledger = await readScratchReceipts(this.deps.receiptDirectory);
-    if (!ledger.readable) throw unreadable();
-    if (local) return {lastKnown:true,pendingMultipart:pendingMultipartCount(ledger.records),retention:libraryPolicy,entries:ledger.records.map(row=>row.receipt).filter(r=>r.retention==="keep")};
-    const {catalog,request,records} = await this.account();
+    if (local) {
+      const ledger = await readLibraryListReceipts(this.deps.receiptDirectory);
+      if (!ledger.readable) throw unreadable();
+      const scope = this.deps.key ? accountScope(this.deps.key) : undefined;
+      const entries = ledger.records.filter(row=>row.receipt.retention==="keep").map(row=>listEntry(row.receipt,scope));
+      return {lastKnown:true,pendingMultipart:pendingMultipartCount(ledger.records),retention:libraryPolicy,entries};
+    }
+    const {catalog,request,records,ledger} = await this.account(false,readScopedListReceipts);
     const entries:CopyReceipt[]=[];
     for (const name of new Set(records.filter(r=>r.state!=="deleted").map(r=>r.library!))) {
       await catalog.withLibrary(name,async rows=>{
@@ -89,9 +98,10 @@ export class RecordingLibrary {
           await catalog.write(row,false);
           entries.push(row);
         }
-      });
+      },readScopedListReceipts);
     }
-    return {lastKnown:false,pendingMultipart:pendingMultipartCount(ledger.records,catalog.accountScope),retention:libraryPolicy,entries};
+    return {lastKnown:false,pendingMultipart:pendingMultipartCount(ledger.records,catalog.accountScope),retention:libraryPolicy,
+      entries:entries.map(row=>listEntry(row,catalog.accountScope))};
   }
   async delete(id:string) {
     const {catalog,request,records} = await this.account();

@@ -320,7 +320,10 @@ program.command("calibrate")
 const libraryCommands = program.command("library").description("Manage recordings kept at Twelve Labs");
 async function cliLibrary(local=false,wait?:string) {
   const limit = wait === undefined ? undefined : parseQueueWait(wait);
-  const key = local ? undefined : await cliSettings().providerKey("twelvelabs");
+  const settings = cliSettings();
+  const report = local ? settings.keyReport("twelvelabs") : undefined;
+  // An offline listing uses an available key without starting a credential helper.
+  const key = report?.source === "command" && report.state !== "verified" ? undefined : await settings.providerKey("twelvelabs");
   return new RecordingLibrary({key:key || undefined,indexWaitSeconds:limit,tell:async line=>{process.stderr.write(line+"\n")}});
 }
 function checkedLibraryName(name:string) {
@@ -342,7 +345,11 @@ libraryCommands.command("list").option("--local","List last known state without 
     else {
       process.stdout.write("Library content "+listing.retention+"."+(listing.lastKnown ? " Last known state." : "")+"\n");
       process.stdout.write("Unfinished multipart receipts: "+listing.pendingMultipart+".\n");
-      for (const row of listing.entries) process.stdout.write([row.receiptId,row.library,row.state,row.entryState,row.sourceState,row.indexExpiresAt].filter(Boolean).join(" ")+"\n");
+      for (const row of listing.entries) {
+        const ownership = row.ownedByKeyInUse === "unknown" ? "key ownership unknown"
+          : row.ownedByKeyInUse ? "belongs to the current key" : "belongs to another key";
+        process.stdout.write([row.receiptId,row.library,row.state,row.entryState,row.sourceState,row.indexExpiresAt,ownership].filter(Boolean).join(" ")+"\n");
+      }
     }
   });
 libraryCommands.command("delete").argument("<receipt>").option("--json").action(async(id:string,flags:{json?:boolean})=>{
