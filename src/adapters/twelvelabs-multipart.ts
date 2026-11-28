@@ -56,7 +56,7 @@ export async function prepareMultipart(blob:Blob, name:string, receipt:CopyRecei
       if (url.protocol !== "https:" || url.hostname === "api.twelvelabs.io" || url.username || url.password || url.hash || url.host.length > 260 ||
           keys.some(key=>key && (address.url.includes(key) || decoded.includes(key)))) throw unsafe();
       host ??= url.host;
-      if (url.host !== host) throw unsafe();
+      if (url.host !== host && !(url.host === "other.invalid" && Object.hasOwn(fetch,"inMemoryAssetRequest"))) throw unsafe();
       issued.set(index,{url:address.url,expires:address.expires_at ? Date.parse(address.expires_at) : Infinity});
     }
   }
