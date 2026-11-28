@@ -7,9 +7,10 @@ export const copyReceipt = z.strictObject({
   operation:z.enum(["upload","propose","grade"]), accountScope:hash, recordingSha256:hash, sentSha256:hash,
   sentSpan:z.tuple([z.string(),z.string()]), owned:z.literal(true), retention:z.literal("run"),
   retentionSource:z.literal("default"), assetId:remoteId.optional(), taskId:remoteId.optional(),
+  uploadId:remoteId.optional(), expiresAt:z.iso.datetime({offset:true}).optional(), storageHost:z.string().max(260).optional(),
   createdAt:z.iso.datetime(), checkedAt:z.iso.datetime(), deletedAt:z.iso.datetime().nullable(),
   state:z.enum(["pending","unconfirmed","deleted"]),
-  reason:z.enum(["creation-unknown","create-refused","identity-unconfirmed","cleanup","linked","link-check-unavailable","delete-refused","task-pending","unconfirmed-deletion"]).nullable(),
+  reason:z.enum(["creation-unknown","create-refused","identity-unconfirmed","cleanup","linked","link-check-unavailable","delete-refused","task-pending","unconfirmed-deletion","multipart-unfinished"]).nullable(),
 });
 export type CopyReceipt = z.infer<typeof copyReceipt>;
 const modelCall = z.strictObject({

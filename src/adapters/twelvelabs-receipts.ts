@@ -107,7 +107,7 @@ export class ScratchReceipts {
     for (const row of records) {
       const receipt = row.receipt;
       if (receipt.accountScope !== this.accountScope) continue;
-      if (receipt.state === "unconfirmed") this.unresolved.add(receipt.operation+"-"+receipt.sentSha256);
+      if (receipt.state === "unconfirmed" || receipt.reason === "multipart-unfinished") this.unresolved.add(receipt.operation+"-"+receipt.sentSha256);
       const group = groups.get(receipt.runId) ?? [];
       group.push(row);
       groups.set(receipt.runId,group);
@@ -135,7 +135,7 @@ export class ScratchReceipts {
       signal.throwIfAborted();
       if (!account) return;
       const groups = account.catalog.retryGroups;
-      call.copies = groups.flat().filter(r=>r.assetId || r.taskId).length;
+      call.copies = groups.flat().filter(r=>r.reason !== "multipart-unfinished" && (r.assetId || r.taskId)).length;
       if (!call.copies) return;
       await tell(`Retrying deletion of ${call.copies} Twelve Labs scratch ${call.copies === 1 ? "copy" : "copies"}. No material is sent.`);
       const request:Request = (path,init) => {
@@ -192,6 +192,26 @@ export class ScratchReceipts {
     await this.write(receipt,true);
     return parsed.data;
   }
+  async saveSession(receipt:CopyReceipt, reply:{upload_id?:unknown;asset_id?:unknown;expires_at?:unknown}) {
+    const upload = remoteId.safeParse(reply.upload_id);
+    const asset = remoteId.safeParse(reply.asset_id);
+    const expiry = z.iso.datetime({offset:true}).safeParse(reply.expires_at);
+    if (asset.success || upload.success) {
+      if (asset.success) receipt.assetId = asset.data;
+      if (upload.success) receipt.uploadId = upload.data;
+      if (expiry.success) receipt.expiresAt = expiry.data;
+      receipt.state = "pending";
+      receipt.reason = "multipart-unfinished";
+      await this.write(receipt,true);
+    }
+    if (!asset.success || !upload.success || !expiry.success)
+      throw new ContractError("PROVIDER_REFUSED","Incomplete multipart session reply.",{engine:"twelvelabs",phase:"upload",reason:"invalid-reply"});
+    return {assetId:asset.data,uploadId:upload.data};
+  }
+  async announceHost(receipt:CopyReceipt, host:string) {
+    receipt.storageHost = host;
+    await this.write(receipt,true);
+  }
   private async cleanup(copies:CopyReceipt[],request:Request,retry?:RetryProgress) {
     const tasks = copies.filter(r=>r.operation !== "upload");
     for (const receipt of [...tasks,...copies.filter(r=>r.operation === "upload")]) {
@@ -200,7 +220,7 @@ export class ScratchReceipts {
       const path = receipt.operation === "upload" && receipt.assetId ? "/assets/"+receipt.assetId :
         receipt.operation !== "upload" && receipt.taskId ? "/analyze/tasks/"+receipt.taskId : undefined;
       const next = {...receipt};
-      if (path) {
+      if (path && receipt.reason !== "multipart-unfinished") {
         try {
           next.reason = await this.remove(receipt,path,request,tasks);
           next.state = next.reason === null ? "deleted" : "pending";

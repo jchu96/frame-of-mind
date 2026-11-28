@@ -1,7 +1,7 @@
 import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
 import { readScratchReceipts, ScratchReceipts, type ReadableReceipts } from "../adapters/twelvelabs-receipts.js";
 import type { EngineCall } from "../domain/engine-receipts.js";
-import { defaultDualRoute, engineReason, fallbackPlan, geminiRetry, PEGASUS_MODEL, checkDirectUpload, checkReceiptAccess, checkRoles, disclosure, enginePlan, fallbackMessage, usesTwelveLabs, type EngineItems } from "../domain/engine-plan.js";
+import { defaultDualRoute, engineReason, fallbackPlan, geminiRetry, PEGASUS_MODEL, multipartDisclosure, checkDirectUpload, checkReceiptAccess, checkRoles, disclosure, enginePlan, fallbackMessage, usesTwelveLabs, type EngineItems } from "../domain/engine-plan.js";
 import { mediaRequestStarted, preparationDetails, uploadMedia, withMediaTransfer } from "../lib/media-transfer.js";
 import { recordingIdentity, readCandidates, type Candidate, type CandidatesDocument } from "../domain/candidates.js";
 import { loadCandidatesFile } from "../adapters/candidates-file.js";
@@ -127,6 +127,7 @@ const TRANSCRIPTION_WINDOW_RETRY_MS = 20_000;
 
 interface AnalyzeOptionsBase extends RangeRequest {
   twelvelabsKey?: string;
+  forbidTwelvelabsMultipart?: boolean;
   retryArgv?: string[];
   withholdGraderClaim?: boolean;
   indexWaitSeconds?: number;
@@ -567,13 +568,15 @@ export class AnalysisOrchestrator {
       const duration = ranged || soundOnly ? sourceClock.elapsed(sourceClock.to - sourceClock.from)
         : await this.probeDuration(localVideo, {signal:execution.signal});
       if (options.video) {
-        const hint = checkDirectUpload(plan, recordingSizeBytes, retryArgv,{soundOnly,duration,picture});
+        const hint = checkDirectUpload(plan, recordingSizeBytes, retryArgv,{soundOnly,duration,picture},options.forbidTwelvelabsMultipart);
         if (hint && plan.reason) {
           await tellRoute(fallbackMessage(plan.reason));
           await tellRoute(hint);
         }
       }
-      if (recordingSizeBytes > MAX_RECORDING_BYTES) throw new Error("Recording exceeds the Gemini Files API 2 GB per-file limit.");
+      const multipart = plan.uploadMode === "multipart" && usesTwelveLabs(plan);
+      if (multipart) await tellRoute(multipartDisclosure);
+      if (recordingSizeBytes > MAX_RECORDING_BYTES && (plan.used!.proposer.engine === "gemini" || plan.used!.grader.engine === "gemini")) throw new Error("Recording exceeds the Gemini Files API 2 GB per-file limit.");
       if (duration !== undefined && duration > maxVideoSeconds) {
         throw new ContractError("RECORDING_TOO_LONG",
           `Recording is ${duration} seconds long and the limit is ${maxVideoSeconds} seconds. Split the recording into shorter parts.`,
@@ -594,7 +597,7 @@ export class AnalysisOrchestrator {
       await ensureDirectory(runContainerDirectory);
       await ensureDirectory(stagingDirectory);
 
-      const route = plan.used!;
+      let route = plan.used!;
       const engines = route.proposer.engine === "gemini" || route.grader.engine === "gemini"
         ? this.createEngines(options.apiKey, {...options, twelvelabsKey:undefined}) : undefined;
       const analyzer = engines?.media;
@@ -658,6 +661,29 @@ export class AnalysisOrchestrator {
           entry.state = reason === "network" || reason === "request-timeout" ? "unknown" : "attempted";
           if (reason) entry.reason=reason;
           throw error;
+        }
+      }
+      const retainRemote = (options.retention
+        ? options.retention === "provider"
+        : options.keepUpload) || Boolean(options.remoteFileName);
+      let remote: GeminiFile | undefined;
+      let remoteDeleted = false;
+      let cleanupFinalized = retainRemote;
+      let failurePhase:AnalysisFailurePhase = "upload";
+      let publishFailure = multipart;
+      try {
+      if (multipart && twelve && (!fileRows || fileRows.length)) {
+        try {
+          await twelve.prepareLargeUpload([options.twelvelabsKey!,options.apiKey]);
+        } catch (error) {
+          const reason = error instanceof ContractError && engineReason.safeParse(error.details?.reason).data;
+          if (!reason || execution.signal?.aborted) throw error;
+          if (!defaultDualRoute(plan))
+            throw new ContractError(error.code,error.message,{...error.details,retryWith:geminiRetry(retryArgv,!!fileRows)});
+          fallbackPlan(plan,reason);
+          route = plan.used!;
+          await tellRoute(fallbackMessage(reason));
+          if (reason === "media-limit") await tellRoute(error.message);
         }
       }
       for (const route of [plan.planned, plan.used]) {
@@ -883,10 +909,6 @@ export class AnalysisOrchestrator {
         });
       }
 
-      const retainRemote = (options.retention
-        ? options.retention === "provider"
-        : options.keepUpload) || Boolean(options.remoteFileName);
-      let remote: GeminiFile | undefined;
       let uploading: Promise<GeminiFile> | undefined;
       const uploadGemini = async () => {
         if (!analyzer) throw new Error("Gemini media transport is unavailable.");
@@ -999,10 +1021,8 @@ export class AnalysisOrchestrator {
         }
         throw error;
       }
-      let remoteDeleted = false;
-      let cleanupFinalized = retainRemote;
-      let failurePhase: AnalysisFailurePhase = "index";
-      try {
+      publishFailure = true;
+      failurePhase = "index";
         assertNotCanceled(execution.signal);
         await report(progress, {
           kind: "stage",
@@ -1712,6 +1732,7 @@ export class AnalysisOrchestrator {
           ...(projectionWarning ? { projectionWarning } : {}),
         };
       } catch (error) {
+        if (!publishFailure || !stagingDirectory) throw error;
         await finishCopies();
         if ((error instanceof AnalysisCanceledError || execution.signal?.aborted) && (execution.jobScratchRoot || !catalog?.copies.length)) throw error;
         if (remote && analyzer && !retainRemote && !cleanupFinalized) {

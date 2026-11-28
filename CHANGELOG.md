@@ -5,6 +5,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+- Twelve Labs can receive selections over 200 MB in pieces. The run names the storage host before transfer and records it in the manifest. Forbid multipart with `--forbid-twelvelabs-multipart`. Doctor counts unfinished uploads whose deletion remains unconfirmed after expiry.
+
 - Analyze one recording with either Gemini or Twelve Labs in either role. Preview the recipients and retention, withhold the claim when needed, and read partial coverage and cleanup receipts in the result. Gemini uses the released first-pass request and reply schema at both depths. Its second-pass request also matches the release when the grader receives the claim. Frame of Mind fills the Gemini proposal fields locally. Twelve Labs still receives typed segment definitions. Named libraries, search and whole-shoot analysis do not exist yet.
 - A bound in frames or timecode on a sound-only recording answers the reason released in 0.6.8, `Audio bounds use seconds or Nsamp.`, again. `no-video-stream` is used only where no reason existed before.
 

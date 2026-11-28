@@ -9,10 +9,12 @@ const route = z.strictObject({proposer:role,grader:role});
 export const engineNames = ["gemini","twelvelabs"] as const;
 export type EngineName = typeof engineNames[number];
 export const engineReason = z.enum(["index-timeout","quota","media-limit","rate-limit","network","request-timeout",
-  "key-refused","invalid-reply","local-media-unavailable","receipts-unreadable"]);
+  "key-refused","invalid-reply","local-media-unavailable","receipts-unreadable","storage-address"]);
 export type EngineReason = z.infer<typeof engineReason>;
 export const PEGASUS_MODEL = "pegasus1.6";
 export const DIRECT_UPLOAD_BYTES = 200_000_000;
+export const MULTIPART_UPLOAD_BYTES = 10_737_418_240;
+export const multipartDisclosure = "Twelve Labs sends this recording in pieces to a storage host named by the session. An interrupted upload leaves a pending receipt. Even after expiry, deletion of pieces is unconfirmed.";
 export const pictureLimitHint = "Twelve Labs requires a verified picture from 360×360 to 5184×2160 with an aspect ratio between 1:2.4 and 2.4:1.";
 export const durationLimitHint = "Twelve Labs accepts analysis windows from one second through two hours, in a source of up to four hours.";
 export const soundOnlyHint = "Twelve Labs requires a picture. Use Gemini for a sound-only recording.";
@@ -20,7 +22,7 @@ export const directUploadHint = "Twelve Labs accepts direct uploads up to 200 MB
 
 export const enginePlanSchema = z.strictObject({
   planned:route.nullable(),used:route.nullable(),expected:route.nullable(),reason:engineReason.nullable(),
-  graderToldClaim:z.boolean().optional(), receiptIds:z.array(z.string()).optional(),
+  uploadMode:z.enum(["direct","multipart"]).optional(), graderToldClaim:z.boolean().optional(), receiptIds:z.array(z.string()).optional(),
   retention:z.strictObject({gemini:z.enum(["provider","run"]).nullable(),twelvelabs:z.literal("run").nullable()}),
 });
 export type EnginePlan = z.infer<typeof enginePlanSchema>;
@@ -115,21 +117,27 @@ export function checkReceiptAccess(plan:EnginePlan, scan:{readable:boolean;path:
 
 /** Inspect only the local selection. The same planner serves execution and preview. */
 export function checkDirectUpload(plan: EnginePlan, bytes: number | undefined, argv: readonly string[],
-  selection?: {soundOnly:boolean; duration?:number; picture?:{width?:number;height?:number}}) {
+  selection?: {soundOnly:boolean; duration?:number; picture?:{width?:number;height?:number}}, forbidMultipart = false) {
   if (!usesTwelveLabs(plan)) return;
   let message: string | undefined;
   if (bytes === undefined) message = "Twelve Labs requires local recording bytes.";
-  else if (bytes > DIRECT_UPLOAD_BYTES) message = directUploadHint;
+  else if (bytes > DIRECT_UPLOAD_BYTES && forbidMultipart) message = directUploadHint;
+  else if (bytes > MULTIPART_UPLOAD_BYTES) message = "Twelve Labs multipart uploads accept up to 10 GiB. Select a shorter time range.";
   else if (selection?.soundOnly) message = soundOnlyHint;
   else if (selection) {
     const {width,height} = selection.picture ?? {};
     if (!width || !height || width < 360 || height < 360 || width > 5184 || height > 2160 || Math.max(width,height)*10 > Math.min(width,height)*24)
       message = pictureLimitHint;
+    else if (bytes > DIRECT_UPLOAD_BYTES && selection.duration === undefined) message = durationLimitHint;
     else if (selection.duration !== undefined &&
       (selection.duration < 1 || selection.duration > (plan.planned!.proposer.engine === "twelvelabs" ? 7200 : 14400)))
       message = durationLimitHint;
   }
-  if (!message) return;
+  if (!message) {
+    if (bytes !== undefined && (bytes > DIRECT_UPLOAD_BYTES || plan.expected))
+      plan.uploadMode = bytes > DIRECT_UPLOAD_BYTES ? "multipart" : "direct";
+    return;
+  }
   const reason = bytes === undefined ? "local-media-unavailable" : "media-limit";
   if (defaultDualRoute(plan)) {
     fallbackPlan(plan, reason);

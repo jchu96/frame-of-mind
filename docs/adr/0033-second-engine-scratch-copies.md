@@ -19,3 +19,7 @@ Record scratch-creation intent durably before issuing each request. Store the re
 ## Consequences
 
 The caller can preview routing offline and inspect what was sent, retained or deleted after a successful, partial or failed run. Interrupted remote creation can leave an unidentified copy. Later runs can reconcile known IDs without replaying an uncertain charge. Named libraries, search and whole-shoot analysis are outside this decision.
+
+## Amendment for a host named by the session
+
+For selections over 200 MB the run may create a multipart session with an opaque filename, type, size and operation ID. The receipt records the returned IDs, expiry and storage host. The opening lines disclose the host before media transfer, including under JSON output. Each piece goes to an issued HTTPS address at that host, with redirects refused and engine credentials restricted to the engine. The operator can forbid multipart per command. An incomplete upload may leave pieces after expiry. Its receipt stays pending and doctor counts it. The run discloses this retention uncertainty before upload.
