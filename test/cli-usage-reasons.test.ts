@@ -8,6 +8,7 @@ import { childEnvironment } from "../src/lib/child-env.js";
 
 const entry = resolve("src/cli.ts");
 const root = mkdtempSync(join(tmpdir(), "usage-reasons-"));
+const oneEngineHome = join(root,"one-engine-account");
 const analyze = ["analyze", "--source", "none", "--video", "clip.mp4"];
 const job = ["analyze", "dry-run", "clip.mp4", "--out", root, "--recipe", "decisions"];
 const grant = ["--max-media-seconds", "2", "--max-file-bytes", "1000", "--max-provider-requests", "1",
@@ -18,14 +19,24 @@ function jobWith(flag: string, value: string) {
   return [...job, ...flags];
 }
 
-type Row = { site: string; alsoRaisedIn?: string; plainReason?: string; reason: string; args: string[]; plainExit?: number; jsonArgs?: string[]; timing?: boolean };
+type Row = { accountHome?:string; site: string; alsoRaisedIn?: string; plainReason?: string; reason: string; args: string[]; plainExit?: number; jsonArgs?: string[]; timing?: boolean };
 const row = (site: string, reason: string, args: string[], plainExit = 2): Row => ({site, reason, args, plainExit});
 const rows: Row[] = [
-  {...row("cli-main","conflicting-options",["analyze","--library","rushes","--query","opening","--proposer","gemini"]),alsoRaisedIn:"services/shoot-search"},
+  {...row("cli-main","conflicting-options",["analyze","--library","rushes","--query","opening","--remote-file","files/fixture"]),alsoRaisedIn:"services/shoot-search"},
   {...row("cli-main","invalid-max-moments",["analyze","--library","rushes","--query","opening","--max-shoot-moments","private-example"]),alsoRaisedIn:"services/shoot-search"},
   row("domain/engine-plan", "invalid-route", [...analyze, "--route", "private-example"]),
   row("domain/engine-plan", "route-conflict", [...analyze, "--route", "one-engine", "--grader", "twelvelabs"]),
-  row("services/shoot-search","route-conflict",["analyze","--library","rushes","--query","opening","--route","one-engine"]),
+  row("domain/engine-plan","route-conflict",["analyze","--library","rushes","--query","opening","--route","one-engine"]),
+  {...row("domain/engine-plan","route-conflict",["analyze","--library","rushes","--query","opening"]), accountHome:oneEngineHome},
+  row("domain/engine-plan","route-conflict",["analyze","--library","rushes","--query","opening","--proposer","gemini"]),
+  row("domain/engine-plan", "route-conflict", [...analyze, "--library", "private-example", "--route", "one-engine"]),
+  {...row("domain/engine-plan", "route-conflict", [...analyze, "--library", "private-example"]), accountHome:oneEngineHome},
+  ...[
+    ["--library","private-example","--proposer","gemini","--grader","gemini"],
+    ["--library","private-example","--proposer","gemini"],
+    ["--library","private-example","--query","private-example","--proposer","gemini","--grader","twelvelabs"],
+    ["--query","private-example","--proposer","gemini"],
+  ].map(args=>row("domain/engine-plan","route-conflict",[...analyze,...args])),
   row("cli-main", "invalid-library", [...analyze, "--library", "/bad"]),
   row("cli-main", "invalid-search-evidence", [...analyze, "--search-evidence", "bad"]),
   row("domain/engine-plan", "conflicting-options", [...analyze, "--proposer", "gemini", "--candidates", "picks.json"]),
@@ -121,6 +132,9 @@ const rows: Row[] = [
 ];
 
 beforeAll(() => {
+  const account = join(oneEngineHome,process.platform==="darwin" ? "Library/Application Support" : ".config","frameofmind");
+  mkdirSync(account,{recursive:true,mode:0o700});
+  writeFileSync(join(account,"settings.json"),JSON.stringify({defaultRoute:"one-engine"}),{mode:0o600});
   mkdirSync(join(root, "folder.md"));
   writeFileSync(join(root, "large.md"), Buffer.alloc(65537));
   writeFileSync(join(root, "binary.md"), Buffer.from([0]));
@@ -131,6 +145,13 @@ beforeAll(() => {
     recording: {unit: "video-frame", rate: {num: 30000, den: 1001}, length: "90", recordingSha256: "a".repeat(64)}}));
   writeFileSync(join(root, "broken.mp4"), "invalid");
   writeFileSync(join(root, "offline.ts"), 'globalThis.fetch = () => { throw new Error("Unexpected network request in CLI usage test"); };');
+  // The production launcher reads the account database for the settings directory.
+  writeFileSync(join(root,"fixture-account.ts"), [
+    'import * as os from "node:os";',
+    'import { mock } from "bun:test";',
+    'const original = {...os}, account = os.userInfo();',
+    'mock.module("node:os", () => ({...original, userInfo: () => ({...account, homedir: ' + JSON.stringify(oneEngineHome) + '})}));',
+  ].join("\n"));
   copyFileSync("test/fixtures/timeline-export-2997df.otio", join(root, "sequence.otio"));
   const media = (...args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-nostdin", "-f", "lavfi", "-i", ...args],
     {cwd: root, env: childEnvironment("media")});
@@ -141,16 +162,17 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(root, {recursive: true, force: true}));
 
-function invoke(args: string[]) {
-  const result = spawnSync("bun", ["--no-env-file", "--preload", join(root, "offline.ts"), entry, ...args], {cwd: root, encoding: "utf8",
-    env: {...childEnvironment("media"), HOME: root, TMPDIR: root, GEMINI_API_KEY: "fixture",
+function invoke(args: string[],accountHome = root) {
+  const accountPreload = accountHome === oneEngineHome ? ["--preload",join(root,"fixture-account.ts")] : [];
+  const result = spawnSync("bun", ["--no-env-file", "--preload", join(root, "offline.ts"), ...accountPreload, entry, ...args], {cwd: root, encoding: "utf8",
+    env: {...childEnvironment("media"), HOME: accountHome, TMPDIR: root, GEMINI_API_KEY: "fixture",
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", FRAME_OF_MIND_KEY_COMMAND: "[]"}});
   if (result.error) throw result.error;
   return result;
 }
 
-it.each(rows)("JSON $reason for $args", ({args, jsonArgs, reason, timing}) => {
-  const result = invoke(jsonArgs ?? [...args, "--json"]);
+it.each(rows)("JSON $reason for $args", ({args, jsonArgs, reason, timing, accountHome}) => {
+  const result = invoke(jsonArgs ?? [...args, "--json"],accountHome);
   const error = JSON.parse(result.stdout).error;
   expect(error.details?.reason).toBe(reason);
   if (["analyze", "transcribe", "calibrate"].includes(args[0]!) && args[1] !== "dry-run") {
@@ -161,8 +183,9 @@ it.each(rows)("JSON $reason for $args", ({args, jsonArgs, reason, timing}) => {
   expect(result.stdout + result.stderr).not.toContain("private-example");
   if (timing) expect(error.details.frameTiming).toMatchObject({varying: true, frames: expect.any(Number)});
 });
-it.each(rows)("plain exit for $reason with $args", ({args, plainExit}) => {
-  const result = invoke(args);
+it.each(rows)("plain exit for $reason with $args", ({args, plainExit, accountHome}) => {
+  const result = invoke(args,accountHome);
+  if (args.includes("--library") && args.includes("private-example")) expect(result.stderr).not.toContain("private-example");
   expect(result.status, result.stderr).toBe(plainExit ?? 2);
 });
 

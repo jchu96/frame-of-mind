@@ -9,7 +9,7 @@ import { LibrarySearch, searchLibrary, type IndexedSearchSource } from "../adapt
 import { checkedTwelveRequest, twelveTransport } from "../adapters/twelvelabs.js";
 import type { CandidatesDocument } from "../domain/candidates.js";
 import { ContractError, UsageError } from "../domain/contract-error.js";
-import { enginePlan, engineReason, type EnginePlan, type RouteDecision } from "../domain/engine-plan.js";
+import { checkRoles, enginePlan, engineReason, type EnginePlan, type RouteDecision } from "../domain/engine-plan.js";
 import type { CopyReceipt } from "../domain/engine-receipts.js";
 import { sha256File } from "../lib/files.js";
 import type { AnalyzeExecutionOptions, AnalyzeResult, VideoOnlyAnalyzeOptions } from "./analyze.js";
@@ -35,9 +35,6 @@ export const shootFailureMessage="Library search could not finish. Each file can
 export function requireShootRoute(decision:RouteDecision) {
   if (decision.includeSecond) return;
   const details={engine:"twelvelabs",phase:"prepare",sent:false};
-  if (!decision.reason && (decision.basis==="route-flag" || decision.basis==="route-setting")) {
-    throw new UsageError("route-conflict","The selected route excludes the library search engine.",details);
-  }
   throw new ContractError(decision.secondPresent ? "CAPABILITY_MISSING" : "KEY_MISSING",shootFailureMessage,
     {...details,...(decision.reason && {reason:decision.reason})});
 }
@@ -67,10 +64,10 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
   const queries=options.query ?? options.recipe.searchQueries ?? [];
   const budget=options.maxIncidents;
   const limit=options.maxShootMoments ?? budget;
-  if (!queries.length || options.video || options.candidatesFile || options.remoteFileName || options.from || options.to ||
-      (options.proposer ?? options.recipe.engines?.proposer ?? "twelvelabs")!=="twelvelabs") {
+  if (!queries.length || options.video || options.candidatesFile || options.remoteFileName || options.from || options.to) {
     throw new UsageError("conflicting-options","Conflicting whole-shoot options.");
   }
+  checkRoles({...options,query:queries},false,options.recipe.engines);
   if (!Number.isSafeInteger(limit) || limit<=0) throw new UsageError("invalid-max-moments","Invalid shoot moment limit.");
   if (options.routeDecision) requireShootRoute(options.routeDecision);
   const key=options.twelvelabsKey;

@@ -58,6 +58,8 @@ frameofmind library list --json --local
 frameofmind library delete <receipt-id> --json
 ```
 
+On `analyze`, naming a library selects Twelve Labs for that run, even with a generic Twelve Labs key. In the search above, Twelve Labs receives the phrase and searches the recording, and Gemini grades the hits when its key is available. Add `--dry-run` to preview the recipients before uploading.
+
 Omit the recording to search the whole shoot. Read the candidates by recording fingerprint and follow each measured run by its run ID. Missing or changed files keep their indexed claims with an unmeasured reason.
 
 What the run adds stays until you delete it or the provider's index expires. Live listing checks the index entry and source asset separately. Local listing shows their last known states. A timed-out run can resume with the same recording, selection and library. [Engine contract](docs/ENGINE_CONTRACT.md)
