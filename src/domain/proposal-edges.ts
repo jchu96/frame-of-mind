@@ -29,18 +29,22 @@ export const itemProvenance = {
   resolvedEdges:resolvedEdgesSchema.optional(),
 };
 
-export function proposalEdges(row: Candidate, clock: RangeClock): ProposalEdges {
-  function claim(edge: Edge): Claim {
-    const pass = row.chain.findLast(p => p.edge === edge);
-    const at = pass?.at ?? row[edge];
-    const unclipped = BigInt(at);
-    const end = clock.observedEnd;
-    const index = String(unclipped < clock.from ? clock.from : end !== undefined && unclipped > end ? end : unclipped);
-    const base = {clock:"source" as const, origin:"model" as const, at, precisionMs:pass?.precisionMs ?? row.precisionMs[edge],
-      by:pass?.by ?? row.proposedBy, basis:pass?.basis ?? row.basis[edge], pass:pass?.pass ?? 0};
-    const {unit,rate} = clock.grid;
-    if (unit === "ticks") return {...base,unit:"tick",ticks:index,tick:{num:rate.den,den:rate.num}};
-    return unit === "frames" ? {...base,unit:"video-frame",frames:index,rate} : {...base,unit:"sample",samples:index,rate};
+export function proposalClaim(row: Candidate, clock: RangeClock, edge: Edge, pass?: Candidate["chain"][number]): Claim {
+  const at = pass?.at ?? row[edge];
+  const unclipped = BigInt(at);
+  const end = clock.observedEnd;
+  const index = String(unclipped < clock.from ? clock.from : end !== undefined && unclipped > end ? end : unclipped);
+  const base = {clock:"source" as const, origin:"model" as const, at, precisionMs:pass?.precisionMs ?? row.precisionMs[edge],
+    by:pass?.by ?? row.proposedBy, basis:pass?.basis ?? row.basis[edge], pass:pass?.pass ?? 0};
+  const {unit,rate} = clock.grid;
+  if (unit === "ticks") return {...base,unit:"tick",ticks:index,tick:{num:rate.den,den:rate.num}};
+  return unit === "frames" ? {...base,unit:"video-frame",frames:index,rate} : {...base,unit:"sample",samples:index,rate};
+}
+
+export function proposalEdges(row: Candidate, clock: RangeClock, source: "latest" | "sound-search" = "latest"): ProposalEdges {
+  function claim(edge: Edge) {
+    const pass = row.chain.findLast(p => p.edge === edge && (source === "latest" || p.basis !== "word"));
+    return proposalClaim(row, clock, edge, pass);
   }
   return {start:claim("start"),end:claim("end")};
 }

@@ -2,6 +2,28 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "required": ["schemaVersion"],
+  "definitions": {
+    "positive": {"type":"integer","minimum":1,"maximum":9007199254740991},
+    "index": {"type":"string","pattern":"^(0|[1-9][0-9]*)$"},
+    "ratio": {"type":"object","required":["num","den"],"additionalProperties":false,
+      "properties":{"num":{"$ref":"#/definitions/positive"},"den":{"$ref":"#/definitions/positive"}}},
+    "wordClaim": {
+      "type":"object","additionalProperties":false,"required":["clock","origin","at","by","basis","pass","precisionMs","unit"],
+      "properties": {
+        "clock":{"const":"source"},"origin":{"const":"model"},"basis":{"const":"word"},
+        "at":{"type":"integer","minimum":0,"maximum":9007199254740991},
+        "by":{"type":"object","required":["engine","model"],"additionalProperties":false,"properties":{"engine":{"type":"string"},"model":{"type":["string","null"]}}},
+        "pass":{"$ref":"#/definitions/positive"},"precisionMs":{"$ref":"#/definitions/positive"},
+        "unit":{"enum":["video-frame","sample","tick"]},"rate":{"$ref":"#/definitions/ratio"},"tick":{"$ref":"#/definitions/ratio"},
+        "frames":{"$ref":"#/definitions/index"},"samples":{"$ref":"#/definitions/index"},"ticks":{"$ref":"#/definitions/index"}
+      },
+      "oneOf":[
+        {"properties":{"unit":{"const":"video-frame"}},"required":["frames","rate"]},
+        {"properties":{"unit":{"const":"sample"}},"required":["samples","rate"]},
+        {"properties":{"unit":{"const":"tick"}},"required":["ticks","tick"]}
+      ]
+    }
+  },
   "properties": {"schemaVersion": {"const": 1}},
   "if": {"required": ["error"]},
   "then": {
@@ -38,11 +60,23 @@
         "type": "object",
         "required": ["status"],
         "properties": {
-          "status": {"type": "string", "examples": ["snapped", "ambiguous", "no-boundary", "unavailable"]},
+          "status": {"type": "string", "enum": ["snapped", "ambiguous", "no-boundary", "unavailable", "word-preferred"]},
           "alternativesMs": {"type": "array", "items": {"type": "integer"}},
           "floorDbfs": {"type": "number"},
           "speechAboveFloorDb": {"type": "number"},
           "noisy": {"type": "boolean"},
+          "evidence": {
+            "type": "object", "additionalProperties": false,
+            "required": ["basis", "text", "precisionMs", "wordPass", "wordState"],
+            "properties": {
+              "basis": {"enum": ["sound-alone", "sound-and-word", "word-alone", "none"]},
+              "text": {"enum": ["sound alone", "sound alone, noisy", "sound alone, word disagrees", "sound agrees with word", "word alone, sound disagrees", "word alone, no sound boundary", "no sound boundary, no usable word", "ambiguous", "unavailable"]},
+              "precisionMs": {"type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
+              "wordPass": {"type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
+              "wordState": {"enum": ["absent", "ineligible", "agrees", "disagrees", "sound-missing"]},
+              "wordClaim": {"$ref": "#/definitions/wordClaim"}
+            }
+          },
           "shiftMs": {"type": "integer"},
           "gapMs": {"type": "integer"},
           "target": {
@@ -51,7 +85,7 @@
               "clock": {"enum": ["source", "reel"]},
               "seconds": {"type": "string"},
               "gridMs": {"const": 10},
-              "precisionMs": {"enum": [50, 200, 300]},
+              "precisionMs": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
               "origin": {"const": "audio-envelope"}
             },
             "required": ["clock", "seconds", "gridMs", "precisionMs", "origin"]
@@ -59,9 +93,16 @@
           "gapLowerBound": {"const": true}
         },
         "if": {"properties": {"status": {"const": "snapped"}}},
-        "then": {"required": ["status", "alternativesMs", "shiftMs", "gapMs", "target"]},
+        "then": {
+          "required": ["status", "alternativesMs", "shiftMs", "gapMs", "target"],
+          "if": {"required": ["evidence"], "properties": {"evidence": {"properties": {"basis": {"const": "sound-and-word"}}}}},
+          "else": {"properties": {"target": {"properties": {"precisionMs": {"enum": [50, 200, 300]}}}}}
+        },
         "else": {
-          "if": {"properties": {"status": {"enum": ["ambiguous", "no-boundary"]}}},
+          "not": {"anyOf":[{"required":["target"]},{"required":["gapMs"]},{"required":["shiftMs"]},{"required":["exactTime"]},{"required":["frameReference"]}]},
+          "allOf": [{"if":{"properties":{"status":{"const":"word-preferred"}}},
+            "then":{"required":["evidence"],"properties":{"evidence":{"required":["wordClaim"],"properties":{"basis":{"const":"word-alone"},"wordState":{"const":"disagrees"}}}}}}],
+          "if": {"properties": {"status": {"enum": ["ambiguous", "no-boundary", "word-preferred"]}}},
           "then": {"required": ["alternativesMs"]}
         }
       }

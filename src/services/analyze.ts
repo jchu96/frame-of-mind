@@ -1621,8 +1621,10 @@ export class AnalysisOrchestrator {
         assertNotCanceled(execution.signal);
         let proposals: SnapRun | undefined;
         if (settings) {
-          const windows = items.map(({candidate}) => {
-            const claims = candidate.proposalEdges!;
+          // Word counts remain the attributed fallback. Find the acoustic answer from the claim they refined.
+          const searchClaims = items.map(item => proposalEdges(item.proposal!, sourceClock, "sound-search"));
+          const windows = items.map(({candidate}, i) => {
+            const claims = searchClaims[i]!;
             return {
               start:candidate.exactSpan!.start.origin === "cut" ? undefined : measurementSearch(claims,"start",sourceClock,settings.windowMs),
               end:candidate.exactSpan!.endExclusive.origin === "cut" ? undefined : measurementSearch(claims,"end",sourceClock,settings.windowMs),
@@ -1634,11 +1636,10 @@ export class AnalysisOrchestrator {
           }}).then(envelope => envelope && classify(envelope)).catch(() => undefined) : await soundBoundaries();
           assertNotCanceled(execution.signal);
           if (shouldMeasure && !boundaries) await reportWarning(progress, { kind: "warning", stage: "rendering", message: "Speech snapping unavailable: audio decode or timestamp verification failed." });
-          proposals = proposeRecords(items.map(({candidate}) => {
-            const claims = candidate.proposalEdges!;
+          proposals = proposeRecords(searchClaims.map(claims => {
             return {start:boundMillis(sourceBound(sourceClock, BigInt(claims.start.at))),
               end:boundMillis(sourceBound(sourceClock, BigInt(claims.end.at)), true)};
-          }), boundaries, clock.fileClock, settings, windows);
+          }), boundaries, clock.fileClock, settings, windows, { clock: sourceClock, items, searchClaims });
         }
         assertNotCanceled(execution.signal);
         failurePhase = "cleanup";
@@ -1729,8 +1730,10 @@ export class AnalysisOrchestrator {
             const origin = item.resolvedEdges[edge].bound.origin;
             if (origin === "snap") return "snapped";
             if (origin === "cut") return "cut";
-            const claim = item.candidate.proposalEdges![edge === "start" ? "start" : "end"];
-            if (settings && measurementWindow(claim,sourceClock,settings.windowMs) === undefined) return "skipped";
+            if (settings) {
+              const claim = proposalEdges(row, sourceClock, "sound-search")[edge === "start" ? "start" : "end"];
+              if (measurementWindow(claim,sourceClock,settings.windowMs) === undefined) return "skipped";
+            }
             return "claim";
           };
           return {candidateId:row.id,proposedBy:row.proposedBy,gradedBy:failures.find(f=>f.candidateId===row.id)?.attempts === 0 ? null : gradedBy,

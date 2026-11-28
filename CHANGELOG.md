@@ -5,6 +5,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+- Speech snap reports what placed each edge. Clean sound found by the sound-only search keeps its position and radius whether a word agrees or disagrees. After a miss, an eligible word can guide one more search for an agreeing boundary. A word alone can fill a remaining miss or replace a disagreeing noisy measurement. Word placements preserve the author’s native claim and show the tool’s radius separately. The trial figures come from synthetic voices only.
+
 - Library lists now show whether each receipt belongs to the key in use. The offline list includes other keys’ receipts and reports unknown ownership when either side of the comparison is missing.
 
 - Naming a library on `analyze` selects Twelve Labs for that run, including when its key comes from the environment. One-engine conflicts and caller-supplied searches with an incompatible proposer now return `route-conflict` before either engine receives a request.

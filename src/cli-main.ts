@@ -621,6 +621,7 @@ program
           writeDocument({
             ...rangeFields.strip().parse(result.manifest),
             enginePlan:result.manifest.enginePlan, engineCalls:result.manifest.engineCalls, search:result.manifest.search,library:result.manifest.library,indexWait:result.manifest.indexWait,
+            ...(result.snapSummary && { snapSummary: result.snapSummary }),
             runFolder: resolve(result.directory),
             retention: analyzeOptions.retention,
             ...(tokens && { tokens }),
@@ -682,7 +683,9 @@ export function printAnalysisSummary(result: AnalyzeResult, stream: NodeJS.Writa
   );
   if (result.snapSummary) {
     const { counts, total, medianShiftMs } = result.snapSummary;
-    stream.write(`Speech edges: ${counts.snapped} snapped (${counts.noisy ?? 0} noisy), ${counts["no-boundary"]}/${total} no-boundary, ${counts.ambiguous} ambiguous, ${counts.unavailable} unavailable` +
+    const evidence = counts.soundAlone === undefined ? "" :
+      `, ${counts.soundAlone} sound alone, ${counts.agreed} sound agrees with word, ${counts.wordAlone} word alone, ${counts["word-preferred"]} word-preferred`;
+    stream.write(`Speech edges: ${counts.snapped} snapped (${counts.noisy ?? 0} noisy), ${counts["no-boundary"]}/${total} no-boundary, ${counts.ambiguous} ambiguous, ${counts.unavailable} unavailable${evidence}` +
       (medianShiftMs === undefined ? ".\n" : `, median signed shift ${medianShiftMs} ms (nearest rank).\n`));
   }
   const remoteFile = result.manifest.remoteFile;

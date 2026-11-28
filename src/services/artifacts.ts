@@ -2,6 +2,7 @@ import { boundIndex, boundRate, humanTime, type Bound } from "../domain/source-b
 import type { AnalysisItem } from "../domain/types.js";
 import { declaredOffset, parseSecondsMs, type ClockDeclaration, type RunClock } from "../domain/clock.js";
 import { modelTime, offsetApproximate, renderApproximate, deriveExact, offsetTime, snapDecimalSeconds, renderExactTimecode } from "exact-time";
+import { describeSnapEvidence } from "../domain/word-snap.js";
 import { timesSchema, type StoredSnap, type TimesArtifact } from "../domain/times.js";
 import { decimalMs, describeMeasurement, describeSound, type Edge, type MeasuredTime, type SnapResult, type SnapRun } from "../domain/snap.js";
 import { readFile, writeFile } from "node:fs/promises";
@@ -58,7 +59,10 @@ export async function writeArtifacts(
   const times = buildTimes(analysis, manifest.clock, proposals);
   const cuts = new Map<string, string>();
   if (times.schemaVersion === 3) for (const entry of times.entries) {
-    if ("snap" in entry) cuts.set(entry.pointer, describeCut(entry));
+    if (!("snap" in entry)) continue;
+    const item = analysis.items[Number(entry.pointer.split("/")[2])];
+    if (item?.result.accepted) cuts.set(entry.pointer, describeCut(entry));
+    else if (entry.snap.evidence) cuts.set(entry.pointer, describeSnapEvidence(entry.snap.evidence));
   }
   await ensureDirectory(directory);
   const analysisJson = join(directory, "analysis.json");
@@ -182,7 +186,7 @@ export function renderAnalysis(
     }
     if (result.confidenceNotes) lines.push(`_Confidence: ${escapeInline(result.confidenceNotes)}_`, "");
   }
-  for (const line of rejectedStillLines(analysis, clock)) lines.push(escapeInline(line), "");
+  for (const line of rejectedStillLines(analysis, clock, cuts)) lines.push(escapeInline(line), "");
   if (!accepted.length) lines.push("No candidate survived the recipe interrogation pass.", "");
   return `${lines.filter((line, index) => line || lines[index - 1]).join("\n").trim()}\n`;
 }
@@ -286,7 +290,7 @@ async function renderHtmlArtifact(
     <p class="muted">${alignment}</p>
   </section>
   ${cards.join("\n") || "<article><h2>No accepted records</h2><p>No candidate survived the recipe interrogation pass.</p></article>"}
-  ${rejectedStillLines(analysis, manifest.clock).map(line => `<p>${html(line)}</p>`).join("\n")}<footer class="muted"><p>Portable review rendering. The versioned source of truth is <code>analysis.json</code>; run provenance is in <code>manifest.json</code>.</p></footer>
+  ${rejectedStillLines(analysis, manifest.clock, cuts).map(line => `<p>${html(line)}</p>`).join("\n")}<footer class="muted"><p>Portable review rendering. The versioned source of truth is <code>analysis.json</code>; run provenance is in <code>manifest.json</code>.</p></footer>
 </main></body></html>
 `;
 }
@@ -375,10 +379,11 @@ function exactItemLines(item: AnalysisItem) {
     ...(e ? [`Evidence ${describeBound(e)}`] : []),...(item.exactStillTimes ?? []).map(b => `Still ${describeBound(b)}`),
     ...(item.screenshotExactTime ? [`Screenshot ${describeBound(item.screenshotExactTime)}`] : [])];
 }
-function rejectedStillLines(analysis: VersionedAnalysisRun, clock?: RunClock): string[] {
+function rejectedStillLines(analysis: VersionedAnalysisRun, clock?: RunClock, cuts?: ReadonlyMap<string,string>): string[] {
   return analysis.items.flatMap((item, i) => item.result.accepted ? [] :
     [...(item.stillTimes ? [`Rejected candidate ${i+1} · ${stillTimesLine(item.stillTimes,clock)}`] : []),
      ...exactItemLines(item).map(s => `Rejected candidate ${i+1} · ${s}`),
+     ...recordCuts(cuts, i).map(s => `Rejected candidate ${i+1} · ${s}`),
      ...(item.candidate.exactSpan && item.result.confidenceNotes ? [item.result.confidenceNotes] : [])]);
 }
 
@@ -392,6 +397,7 @@ function recordCuts(cuts: ReadonlyMap<string, string> | undefined, index: number
 function describeCut(entry: { time: Parameters<typeof renderApproximate>[0]; snap: StoredSnap }) {
   const result = entry.snap;
   const parts = [renderApproximate(entry.time), result.status as string];
+  if (result.evidence) parts.push(describeSnapEvidence(result.evidence));
   if (result.status === "snapped") {
     parts.push(`${result.target.seconds} s ${result.target.clock} (${describeMeasurement(result.target)})`,
       `shift ${result.shiftMs} ms`, `pause ${result.gapLowerBound ? "≥" : ""}${result.gapMs} ms`);

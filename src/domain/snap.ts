@@ -1,5 +1,11 @@
 import { OptionError } from "./contract-error.js";
 import { exactSeconds, fromMilliseconds } from "exact-time";
+import type { RangeClock } from "./range-clock.js";
+import type { Candidate } from "./candidates.js";
+import { measurementSearch, type ProposalEdges } from "./proposal-edges.js";
+import { boundMillis, sourceBound } from "./source-bound.js";
+import { compareWord, soundEvidence } from "./word-snap.js";
+import type { SnapEvidence } from "./times.js";
 import type { FileClock } from "./clock.js";
 
 export type Edge = "start" | "end";
@@ -15,7 +21,7 @@ export function decimalMs(ms: number): string {
   return exactSeconds(fromMilliseconds("source", String(ms)));
 }
 
-export type MeasuredTime = { clock: FileClock; seconds: string; gridMs: 10; precisionMs: 50 | 200 | 300; origin: "audio-envelope" };
+export type MeasuredTime = { clock: FileClock; seconds: string; gridMs: 10; precisionMs: number; origin: "audio-envelope" };
 export function describeMeasurement(time: Pick<MeasuredTime, "gridMs" | "precisionMs">): string {
   return `measured on a ${time.gridMs} ms grid, accurate to about ±${time.precisionMs} ms`;
 }
@@ -41,10 +47,11 @@ export function describeSound({ floorDbfs, speechAboveFloorDb, noisy }: Partial<
   return parts.join(", ");
 }
 
-export type SnapResult =
+export type SnapResult = (
   | ({ status: "snapped"; target: MeasuredTime; shiftMs: number; gapMs: number; gapLowerBound?: true; alternativesMs: number[] } & Partial<SoundLevels>)
   | { status: "ambiguous" | "no-boundary"; alternativesMs: number[] }
-  | { status: "unavailable" };
+  | ({ status: "word-preferred"; alternativesMs: number[] } & Partial<SoundLevels>)
+  | { status: "unavailable" }) & { evidence?: SnapEvidence };
 export type SnapRun = {
   settings: SnapSettings;
   records: Record<Edge, SnapResult>[];
@@ -207,47 +214,132 @@ export function selectEdge(edges: Boundaries | undefined, edge: Edge, atMs: numb
 }
 
 type Range = Record<Edge, number>;
+type SearchWindow = NonNullable<ReturnType<typeof measurementSearch>>;
+type WordItem = { proposal?: Candidate; proposalMembers?: Candidate[]; candidate: { proposalEdges?: ProposalEdges } };
+type ExactRange = Record<Edge, bigint>;
+
+function rollbackConflicts(records: Record<Edge, SnapResult>[], ranges: ExactRange[],
+  soundPosition: (soundMs: number) => bigint, requests: Range[], beforeWords?: Record<Edge, SnapResult>[]) {
+  const order = ranges.map((r, i) => ({ ...r, i })).sort((a, b) =>
+    a.start < b.start ? -1 : a.start > b.start ? 1 : a.end < b.end ? -1 : a.end > b.end ? 1 : 0);
+  function overlap(a: ExactRange, b: ExactRange) {
+    const length = (a.end < b.end ? a.end : b.end) - (a.start > b.start ? a.start : b.start);
+    return length > 0n ? length : 0n;
+  }
+  function position(i: number, edge: Edge) {
+    const r = records[i]![edge];
+    return r.status === "snapped" ? soundPosition(requests[i]![edge] + r.shiftMs) : ranges[i]![edge];
+  }
+  for (;;) {
+    const conflicts = new Set<number>();
+    const restore = new Set<number>();
+    function conflict(...indices: number[]) {
+      for (const i of indices) conflicts.add(i);
+      if (beforeWords && indices.some(i => Object.values(beforeWords[i]!).some(s => s.status === "snapped" && !s.noisy))) {
+        for (const i of indices) restore.add(i);
+      }
+    }
+    const proposed = ranges.map((_, i) => ({ start: position(i, "start"), end: position(i, "end") }));
+    for (const [index, current] of order.entries()) {
+      const range = proposed[current.i]!;
+      if (range.start >= range.end) conflict(current.i);
+      const prev = order[index - 1];
+      if (!prev) continue;
+      const neighbor = proposed[prev.i]!;
+      if (overlap(neighbor, range) > overlap(prev, current) || (prev.end <= current.start && neighbor.start >= range.end)) {
+        conflict(prev.i, current.i);
+      }
+    }
+    let changed = false;
+    // A word placement can cross a clean mate or neighbor. Withdraw the placement
+    // first and recheck the original acoustic positions before refusing other snaps.
+    for (const i of restore) for (const edge of ["start", "end"] as const) {
+      const placed = records[i]![edge].evidence;
+      if (placed?.basis !== "word-alone") continue;
+      const sound = beforeWords![i]![edge];
+      records[i]![edge] = { ...sound, evidence: { ...soundEvidence(sound, "ineligible"), wordPass: placed.wordPass } };
+      changed = true;
+    }
+    if (changed) continue;
+    for (const i of conflicts) for (const edge of ["start", "end"] as const) {
+      const result = records[i]![edge];
+      const first = beforeWords?.[i]?.[edge];
+      if (result.status !== "snapped" || (first?.status === "snapped" && !first.noisy)) continue;
+      records[i]![edge] = { status: "ambiguous", alternativesMs: [...result.alternativesMs, requests[i]![edge] + result.shiftMs].sort((a, b) => a - b) };
+      changed = true;
+    }
+    if (!changed) break;
+  }
+}
+
 export function proposeRecords(ranges: Range[], edges: Boundaries | undefined, clock: FileClock, settings: SnapSettings,
-  windows?: readonly Record<Edge, {width:number; minMs:number; maxMs:number} | undefined>[]): SnapRun {
+  windows?: readonly Record<Edge, SearchWindow | undefined>[],
+  words?: { clock: RangeClock; items: readonly WordItem[]; searchClaims?: readonly ProposalEdges[] }): SnapRun {
+  function inWindow(edge: Edge, atMs: number, search: SearchWindow, mate?: number) {
+    const within = edges && {...edges, [edge]:edges[edge].filter(e => e.ms >= search.minMs && e.ms <= search.maxMs)};
+    return selectEdge(within, edge, atMs, clock, {...settings,windowMs:search.width}, mate);
+  }
   function select(r: Range, i: number, edge: Edge): SnapResult {
     const mate = r[edge === "start" ? "end" : "start"];
     if (!windows) return selectEdge(edges, edge, r[edge], clock, settings, mate);
     const search = windows[i]?.[edge];
     if (!search) return {status:"unavailable"};
-    const within = edges && {...edges, [edge]:edges[edge].filter(e => e.ms >= search.minMs && e.ms <= search.maxMs)};
-    return selectEdge(within, edge, r[edge], clock, {...settings,windowMs:search.width}, mate);
+    return inWindow(edge, r[edge], search, mate);
   }
   const records = ranges.map((r,i) => ({
     start: select(r,i,"start"),
     end: select(r,i,"end"),
   }));
-  const order = ranges.map((r, i) => ({ ...r, i })).sort((a, b) => a.start - b.start || a.end - b.end);
-  const overlap = (a: Range, b: Range) => Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start));
-  for (;;) {
-    const conflicts = new Set<number>();
-    const proposed = ranges.map((r, i) => {
-      const { start, end } = records[i]!;
-      return { start: r.start + (start.status === "snapped" ? start.shiftMs : 0), end: r.end + (end.status === "snapped" ? end.shiftMs : 0) };
-    });
-    for (const [index, current] of order.entries()) {
-      const range = proposed[current.i]!;
-      if (range.start >= range.end) conflicts.add(current.i);
-      const prev = order[index - 1];
-      if (!prev) continue;
-      const neighbor = proposed[prev.i]!;
-      if (overlap(neighbor, range) > overlap(prev, current) || (prev.end <= current.start && neighbor.start >= range.end)) {
-        conflicts.add(prev.i);
-        conflicts.add(current.i);
-      }
-    }
-    let changed = false;
-    for (const i of conflicts) for (const edge of ["start", "end"] as const) {
+  rollbackConflicts(records, ranges.map(r => ({ start: BigInt(r.start), end: BigInt(r.end) })), BigInt, ranges);
+  if (words) {
+    const {clock} = words;
+    const divisor = BigInt(clock.grid.rate.num);
+    const scale = 1000n * BigInt(clock.grid.rate.den);
+    // Each measured shift is relative to the request that found the boundary.
+    const requests = ranges.map(range => ({...range}));
+    const compare = (i: number, edge: Edge) => {
+      const item = words.items[i]!;
+      const owner = item.proposalMembers?.length
+        ? (edge === "start" ? item.proposalMembers[0] : item.proposalMembers.at(-1)) : item.proposal;
       const result = records[i]![edge];
-      if (result.status !== "snapped") continue;
-      records[i]![edge] = { status: "ambiguous", alternativesMs: [...result.alternativesMs, ranges[i]![edge] + result.shiftMs].sort((a, b) => a - b) };
-      changed = true;
+      const ms = result.status === "snapped" ? ranges[i]![edge] + result.shiftMs : undefined;
+      const claims = item.candidate.proposalEdges!;
+      return compareWord(result, edge, ms, {
+        owner, claims, searchClaims: words.searchClaims?.[i], clock, width: windows?.[i]?.[edge]?.width,
+        searchFromWord() {
+          const search = measurementSearch(claims, edge, clock, settings.windowMs);
+          if (!search) return;
+          const center = boundMillis(sourceBound(clock, BigInt(claims[edge].at)), edge === "end");
+          const found = inWindow(edge, center, search);
+          if (found.status !== "snapped") return;
+          requests[i]![edge] = center;
+          return {ms:center + found.shiftMs, result:found};
+        },
+      });
+    };
+    const beforeWords = records.map(r => ({...r}));
+    for (const [i, record] of records.entries()) {
+      record.start = compare(i, "start");
+      record.end = compare(i, "end");
     }
-    if (!changed) break;
+    // A restored native claim or a word-guided measurement can cross a mate or neighbor.
+    // Use the exact claims here, including fractions of a millisecond at a touching cut.
+    if (records.some((r,i) => (["start", "end"] as const).some(edge =>
+      r[edge].evidence?.basis === "word-alone" ||
+      (r[edge].status === "snapped" && beforeWords[i]![edge].status === "no-boundary")))) {
+      const native = words.items.map(({candidate}) => {
+        const claims = candidate.proposalEdges!;
+        const index = (edge: Edge) => {
+          const claim = claims[edge];
+          return BigInt(claim.unit === "tick" ? claim.ticks : claim.unit === "sample" ? claim.samples : claim.frames);
+        };
+        return { start: index("start") * scale, end: index("end") * scale };
+      });
+      rollbackConflicts(records, native, ms => BigInt(ms) * divisor, requests, beforeWords);
+    }
+    for (const [i, record] of records.entries()) for (const edge of ["start", "end"] as const) {
+      if (!record[edge].evidence) record[edge] = compare(i, edge);
+    }
   }
   if (!edges) return { settings, records };
   // Alternatives (including rolled-back proposals) refer to classified edges by file time.
@@ -258,9 +350,18 @@ export function proposeRecords(ranges: Range[], edges: Boundaries | undefined, c
 export function summarizeSnaps(run: SnapRun) {
   const counts = { snapped: 0, "no-boundary": 0, ambiguous: 0, unavailable: 0 };
   const shifts: number[] = [];
+  let wordPreferred = 0, soundAlone = 0, agreed = 0, wordAlone = 0;
+  let hasEvidence = false;
   let noisy = 0;
   for (const record of run.records) for (const result of [record.start, record.end]) {
-    counts[result.status]++;
+    if (result.status === "word-preferred") wordPreferred++;
+    else counts[result.status]++;
+    if (result.evidence) {
+      hasEvidence = true;
+      if (result.evidence.basis === "sound-alone") soundAlone++;
+      if (result.evidence.basis === "sound-and-word") agreed++;
+      if (result.evidence.basis === "word-alone") wordAlone++;
+    }
     if (result.status === "snapped") {
       shifts.push(result.shiftMs);
       if (result.noisy) noisy++;
@@ -269,6 +370,7 @@ export function summarizeSnaps(run: SnapRun) {
   shifts.sort((a, b) => a - b);
   // Empirical 50th percentile (nearest rank) reports an observed shift even for an even sample.
   const mid = (shifts.length - 1) >>> 1;
-  return { counts: { ...counts, ...(noisy ? { noisy } : {}) }, total: Object.values(counts).reduce((a, b) => a + b, 0),
+  return { counts: { ...counts, ...(noisy ? { noisy } : {}),
+    ...(hasEvidence && {soundAlone, agreed, wordAlone, "word-preferred": wordPreferred}) }, total: run.records.length * 2,
     ...(shifts.length ? { medianShiftMs: shifts[mid]! } : {}) };
 }
