@@ -20,7 +20,7 @@ const unreadable = () => new ContractError("CAPABILITY_MISSING","Private library
   {engine:"twelvelabs",reason:"receipts-unreadable",phase:"prepare",sent:false});
 
 function listEntry<T extends {accountScope?:string}>(receipt:T, scope:string|undefined) {
-  const ownedByKeyInUse = "unknown" as const;
+  const ownedByKeyInUse = receipt.accountScope && scope ? receipt.accountScope === scope : "unknown" as const;
   return {...receipt,ownedByKeyInUse};
 }
 
