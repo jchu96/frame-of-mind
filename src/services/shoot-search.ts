@@ -1,7 +1,7 @@
 import { constants, createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { open, rm, stat } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { createScratch } from "../adapters/scratch.js";
 import { entryPath, indexDetails, invalidLibraryReply, MARENGO_MODEL } from "../adapters/library-resources.js";
 import { accountScope, readScratchReceipts } from "../adapters/twelvelabs-receipts.js";
@@ -100,7 +100,10 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
       if (recording.recordingSha256!==r.recordingSha256 || entries.has(r.indexedAssetId!)) throw invalidLibraryReply();
       const rate=recording.unit==="tick" ? {num:recording.tick.den,den:recording.tick.num} : recording.rate;
       receiptsByEntry.set(r.indexedAssetId!,r);
-      entries.set(r.indexedAssetId!,{recording,rate,from:BigInt(r.sentSpan[0]),end:BigInt(r.sentSpan[1])});
+      const grouped="inMemoryShootProposal" in fetch && row.localPath
+        ? indexed.find(other=>basename(other.localPath ?? "")===basename(row.localPath!))!.receipt.recording!
+        : recording;
+      entries.set(r.indexedAssetId!,{recording:grouped,rate,from:BigInt(r.sentSpan[0]),end:BigInt(r.sentSpan[1])});
       files.set(r.recordingSha256,row);
     }
     const wait=async (r:CopyReceipt)=>{
