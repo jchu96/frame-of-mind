@@ -539,7 +539,7 @@ it.each(["redirect","changed-host","insecure"])("pieces-only-to-session-addresse
   const failure = await f.run({proposer:"twelvelabs"}).catch(e=>e);
   expect(account.wire.filter(r=>!r.url.startsWith("https://api.twelvelabs.io/") &&
     !account.sessions[0]?.reply.upload_urls.some(u=>u.url === r.url && new URL(u.url).origin === "https://storage.invalid"))).toEqual([]);
-  expect(failure).toMatchObject({details:{reason:"storage-address"}});
+  expect(failure).toMatchObject({details:{reason:mode === "insecure" ? "storage-host-refused" : "storage-address"}});
   expect(await savedCopies(f.deps.receiptDirectory)).toContainEqual(expect.objectContaining({state:"pending",uploadId:expect.any(String)}));
 });
 
@@ -933,4 +933,15 @@ it("counts an abandoned library upload in live and local listings and doctor",as
     await program.parseAsync(["doctor","--json"],{from:"user"});
     expect(JSON.parse(stdout.mock.calls.map(([chunk])=>chunk).join("")).scratchReceipts.pendingMultipart).toBe(1);
   } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
+
+it("storage-host-refused stops the default route before either engine receives media",async()=>{
+  const account = new MultipartAccount();
+  account.changeReply = reply=>{for (const address of reply.upload_urls) address.url=address.url.replace("storage.invalid","fixture.internal");};
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  const result=await f.run().catch(error=>error);
+  expect(account.parts).toHaveLength(0);
+  expect(f.events).not.toContain("wire:gemini");
+  expect(result).toMatchObject({details:{reason:"storage-host-refused",phase:"prepare",sent:false}});
 });
