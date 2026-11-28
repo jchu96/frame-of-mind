@@ -7,12 +7,16 @@ Semantic Versioning.
 
 - Speech snap reports what placed each edge. An optional word pass can corroborate sound, fill a miss or retain a disagreeing sound as an alternative. Word placements preserve the author’s native claim and show the tool’s radius separately. The trial figures come from synthetic voices only.
 
+- Library lists now show whether each receipt belongs to the key in use. The offline list includes other keys’ receipts and reports unknown ownership when either side of the comparison is missing.
+
+- Naming a library on `analyze` selects Twelve Labs for that run, including when its key comes from the environment. One-engine conflicts and caller-supplied searches with an incompatible proposer now return `route-conflict` before either engine receives a request.
 - Twelve Labs grading keeps an otherwise valid window when an optional link or other optional field is blank. The grader is asked for one evidence timestamp in `HH:MM:SS`. A time range fails its row, and the call record shows `sent` when the grading request received a reply.
 - Ordinary analysis keeps footage on Gemini when it finds only a generic Twelve Labs credential alongside the Gemini key. Select Twelve Labs through its key command, a named role, the account’s `defaultRoute`, or `--route two-engines`. Doctor previews each route and identifies the source of each key.
 
 - Twelve Labs can receive selections over 200 MB in pieces. The run names the storage host before transfer and records it in the manifest. Non-HTTPS, local and private storage destinations are refused with `storage-host-refused`. Forbid multipart with `--forbid-twelvelabs-multipart`. Doctor counts unfinished uploads whose deletion remains unconfirmed after expiry.
 
-- Analyze one recording with either Gemini or Twelve Labs in either role. Preview the recipients and retention, withhold the claim when needed, and read partial coverage and cleanup receipts in the result. Gemini uses the released first-pass request and reply schema at both depths. Its second-pass request also matches the release when the grader receives the claim. Frame of Mind fills the Gemini proposal fields locally. Twelve Labs still receives typed segment definitions. Named libraries now support add, list, delete and phrase search on one recording. The grader places search hits before local measurement. Whole-shoot analysis does not exist yet.
+- Analyze one recording with either Gemini or Twelve Labs in either role. Preview the recipients and retention, withhold the claim when needed, and read partial coverage and cleanup receipts in the result. Gemini uses the released first-pass request and reply schema at both depths. Its second-pass request also matches the release when the grader receives the claim. Frame of Mind fills the Gemini proposal fields locally. Twelve Labs still receives typed segment definitions. Named libraries now support add, list, delete and phrase search on one recording. The grader places search hits before local measurement.
+- Search a whole shoot with `analyze --library NAME --query TEXT --json`. The reply groups candidates by recording fingerprint, lists verified runs and reports missing or changed files. Use `--max-shoot-moments` to bound grading across recordings.
 
 ## [0.6.9] - 2026-11-28
 

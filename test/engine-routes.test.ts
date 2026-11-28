@@ -23,7 +23,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(root => rm(root,{force:true,recursive:true})));
 });
 
-async function fixture(account:TwelveLabsAccount = new TwelveLabsAccount(), decodeSpeechEnvelope?:import("../src/services/analyze.js").AnalysisOrchestratorDependencies["decodeSpeechEnvelope"]) {
+async function fixture(account:TwelveLabsAccount = new TwelveLabsAccount(), decodeSpeechEnvelope?:import("../src/services/analyze.js").AnalysisOrchestratorDependencies["decodeSpeechEnvelope"], uploadedBytes?:string[]) {
   const root = await mkdtemp(join(tmpdir(),"engine-routes-"));
   roots.push(root);
   const video = join(root,"clip.mp4");
@@ -43,8 +43,9 @@ async function fixture(account:TwelveLabsAccount = new TwelveLabsAccount(), deco
     return {text:JSON.stringify(wire.includes("Index fixture.") ? {matchNotes:"Fixture.",moments} : {...verdict,...(wire.includes("placement") && {placement:account.placement})})};
   }});
   const media: AnalysisVideoAnalyzer = {
-    model, async upload() {
+    model, async upload(path) {
       events.push("wire:gemini");
+      if (uploadedBytes) uploadedBytes.push(await readFile(path,"utf8"));
       const name = "files/fixture" + (geminiFiles.size + 1);
       geminiFiles.add(name);
       return {name,uri:"https://generativelanguage.googleapis.com/v1beta/" + name,state:"ACTIVE",mimeType:"video/mp4"};
@@ -73,7 +74,7 @@ async function fixture(account:TwelveLabsAccount = new TwelveLabsAccount(), deco
   const run = (overrides:Record<string,unknown>={}) => new AnalysisOrchestrator(deps).analyze({...options,...overrides},{
     progress:{report:event=>{if(event.message) events.push(event.message)}},
   });
-  return {run,account,events,geminiRequests,candidatesFile,root,video,deps,recipe:options.recipe};
+  return {run,account,events,geminiRequests,candidatesFile,root,video,deps,options,recipe:options.recipe};
 }
 
 it.each([
@@ -699,6 +700,75 @@ async function libraryFor(f:Awaited<ReturnType<typeof fixture>>) {
   return new RecordingLibrary({...f.deps,key:"synthetic-twelve",tell:async(line:string)=>{f.events.push(line)}});
 }
 
+it("library list marks rows of another key",async()=>{
+  const f = await fixture();
+  const library = await libraryFor(f);
+  const [own] = await library.add("rushes",[f.video]);
+  const directory = f.deps.receiptDirectory;
+  const receipts = await import("../src/adapters/twelvelabs-receipts.js");
+  const saved = JSON.parse(await readFile(join(directory,own!.receiptId+".json"),"utf8"));
+  const otherKey = "synthetic-second-key";
+  const foreignId = "00000000-0000-4000-8000-000000000002";
+  const legacyId = "00000000-0000-4000-8000-000000000003";
+  async function saveRow(id:string,scope?:string) {
+    const receipt = {...saved.receipt,receiptId:id,accountScope:scope};
+    await writeFile(join(directory,id+".json"),JSON.stringify({...saved,receipt}),{mode:0o600});
+  }
+  await saveRow(foreignId,receipts.accountScope(otherKey));
+  f.account.requests.length = 0;
+  await expect(library.delete(foreignId)).rejects.toMatchObject({code:"NOT_FOUND"});
+  await saveRow(legacyId);
+
+  const {program} = await import("../src/cli-main.js");
+  const settings = await import("../src/cli-settings.js");
+  const select = (environment:NodeJS.ProcessEnv)=>settings.createCliSettings({cwd:f.root,accountHome:f.root,mode:"clean",environment});
+  const getSettings = vi.spyOn(settings,"cliSettings").mockReturnValue(select({TWELVELABS_API_KEY:"synthetic-twelve"}));
+  const localScan = receipts.readLibraryListReceipts, liveScan = receipts.readScopedListReceipts;
+  vi.spyOn(receipts,"readLibraryListReceipts").mockImplementation(path=>localScan(path ?? directory));
+  vi.spyOn(receipts,"readScopedListReceipts").mockImplementation(path=>liveScan(path ?? directory));
+  const out = vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  const list = async (...flags:string[])=>{
+    out.mockClear();
+    await program.parseAsync(["library","list",...flags],{from:"user"});
+    const output = out.mock.calls.map(([chunk])=>String(chunk)).join("");
+    for (const privateValue of [directory,f.video,otherKey,"synthetic-twelve"]) expect(output).not.toContain(privateValue);
+    return output;
+  };
+  const flagsById = async ()=>{
+    const {entries} = validateCliDocument("library-list",await list("--local","--json"));
+    return Object.fromEntries(entries.map((row:{receiptId:string; ownedByKeyInUse:unknown})=>[row.receiptId,row.ownedByKeyInUse]));
+  };
+  try {
+    const first = await flagsById();
+    expect(first[foreignId]).toBe(false);
+    expect(first).toEqual({[own!.receiptId]:true,[foreignId]:false,[legacyId]:"unknown"});
+    const plain = (await list("--local")).split("\n");
+    for (const [id,label] of [[own!.receiptId,"belongs to the current key"],[foreignId,"belongs to another key"],[legacyId,"key ownership unknown"]] as const)
+      expect(plain.find(line=>line.startsWith(id))).toContain(label);
+
+    getSettings.mockReturnValue(select({TWELVELABS_API_KEY:otherKey}));
+    expect(await flagsById()).toEqual({[own!.receiptId]:false,[foreignId]:true,[legacyId]:"unknown"});
+    getSettings.mockReturnValue(select({}));
+    expect(await flagsById()).toEqual({[own!.receiptId]:"unknown",[foreignId]:"unknown",[legacyId]:"unknown"});
+    const {writeFixtureRuntime} = await import("./helpers/key-command-runtime.js");
+    const helper = select({FRAME_OF_MIND_TWELVELABS_KEY_COMMAND:JSON.stringify([writeFixtureRuntime(f.root)])});
+    const acquire = vi.spyOn(helper,"providerKey").mockImplementation(()=>{throw new Error("Unexpected offline key acquisition");});
+    getSettings.mockReturnValue(helper);
+    expect(await flagsById()).toEqual({[own!.receiptId]:"unknown",[foreignId]:"unknown",[legacyId]:"unknown"});
+    expect(acquire).not.toHaveBeenCalled();
+    expect(f.account.requests).toEqual([]);
+
+    getSettings.mockReturnValue(select({TWELVELABS_API_KEY:"synthetic-twelve"}));
+    const live = validateCliDocument("library-list",await list("--json"));
+    expect(live.entries).toMatchObject([{receiptId:own!.receiptId,ownedByKeyInUse:true}]);
+    expect(f.account.requests.map(r=>r.method+" "+r.path)).toEqual([
+      "GET /assets/"+own!.assetId,"GET /indexes/"+own!.indexId,"GET /indexes/"+own!.indexId+"/indexed-assets/"+own!.indexedAssetId,
+    ]);
+    const stored = JSON.parse(await readFile(join(directory,own!.receiptId+".json"),"utf8"));
+    expect(stored.receipt).not.toHaveProperty("ownedByKeyInUse");
+  } finally {vi.restoreAllMocks();}
+});
+
 it("named-library-resume verifies a pending entry without repeating either create",async()=>{
   const f = await fixture();
   f.account.indexing = true;
@@ -941,7 +1011,308 @@ it("merges adjacent hits in source order and records each phrase's budget and ra
   expect(run.manifest.search?.windows[0]?.members.map(m=>m.rank)).toEqual([1,2]);
 });
 
-async function routeCli(f: Awaited<ReturnType<typeof fixture>>, source: "ambient" | "command" | "missing",
+async function shootFixture() {
+  const block = new Float32Array(2000).fill(-90);
+  block.fill(-10,500,1100);
+  const uploadedBytes:string[]=[];
+  const f = await fixture(undefined,async()=>({startMs:0,blocks:[block.subarray(0,1000),block.subarray(1000)],length:block.length}),uploadedBytes);
+  const library = await libraryFor(f);
+  const paths = await Promise.all(["a","b","c"].map(async (sub,i)=>{
+    const dir = join(f.root,"PRIVATE_SHOOT_DIRECTORY",sub);
+    await mkdir(dir,{recursive:true});
+    const path = join(dir,"PRIVATE_SHOOT_NAME.mp4");
+    await writeFile(path,["first recording","second recording","third recording"][i]!);
+    return path;
+  }));
+  const entries = await library.add("rushes",paths);
+  const [first,second,third] = entries;
+  if (!first || !second || !third) throw new Error("Incomplete fixture library");
+  const samples = new Map(entries.map((entry,i)=>[entry.recordingSha256,{
+    path:paths[i]!,bytes:["first recording","second recording","third recording"][i]!,
+  }]));
+  const proposeSample = async (hash:string) => {
+    const sample=samples.get(hash);
+    if (!sample || await readFile(sample.path,"utf8")!==sample.bytes) throw new Error("Unknown fixture recording");
+    return f.run({video:sample.path,proposer:"gemini",grader:"gemini"});
+  };
+  Object.assign(fetch,{inMemoryShootProposal:proposeSample});
+  f.account.searchRows = video_id=>video_id===third.indexedAssetId ? [] : [{video_id,rank:1,start:4,end:13}];
+  const reset = () => {
+    f.events.length = f.geminiRequests.length = uploadedBytes.length = 0;
+    f.account.requests.length = f.account.requestMediaBytes.length = 0;
+  };
+  reset();
+  const shoot = (overrides:Partial<typeof f.options> & {grader?:string;proposer?:string;maxShootMoments?:number}={}) =>
+    new AnalysisOrchestrator(f.deps).analyzeShoot({...f.options,video:undefined,library:"rushes",query:["opening"],
+      snapSettings:{gapMs:250,windowMs:1000},...overrides},{progress:{report:event=>{if(event.message) f.events.push(event.message)}}});
+  return {...f,paths,library,first,second,third,shoot,reset,proposeSample,uploadedBytes};
+}
+
+it("records bytes and a proposal request when its stand-in analyzes one fixture recording",async()=>{
+  const f=await shootFixture();
+  await f.proposeSample(f.third.recordingSha256);
+  expect(f.uploadedBytes).toEqual(["third recording"]);
+  expect(f.geminiRequests.some(request=>request.includes("Index fixture."))).toBe(true);
+  expect(f.account.requests).toEqual([]);
+});
+
+it.each(["file-missing","fingerprint-mismatch"])("whole-shoot-three-recordings %s",async reason=>{
+  const f=await shootFixture();
+  if (reason==="file-missing") await rm(f.paths[1]!);
+  else await writeFile(f.paths[1]!,"replacement bytes");
+  const reply=await f.shoot();
+  expect(f.uploadedBytes).toEqual(["first recording"]);
+  expect(f.account.requestMediaBytes.every(bytes=>bytes===0)).toBe(true);
+  validateCliDocument("analyze",JSON.stringify({schemaVersion:1,...reply}));
+  expect(reply.counts).toMatchObject({hitRecordings:2,runs:1,unmeasured:1});
+  expect(reply.results).toContainEqual({recordingSha256:f.second.recordingSha256,state:"unmeasured",reason});
+  expect(reply.candidatesByFingerprint[f.second.recordingSha256]).toMatchObject({
+    recording:f.second.recording,candidates:[{start:100,end:325,precisionMs:{start:9000,end:9000},basis:{start:"search-hit",end:"search-hit"}}]});
+  expect(reply.candidatesByFingerprint).not.toHaveProperty(f.third.recordingSha256);
+  const analyses=(await filesBelow(f.options.outputRoot)).filter(file=>file.path.endsWith("/analysis.json"));
+  expect(analyses).toHaveLength(1);
+  const item=JSON.parse(analyses[0]!.body).items[0];
+  expect(item.resolvedEdges).toMatchObject({start:{status:"measured"},endExclusive:{status:"measured"}});
+  expect(item.proposal.chain).toHaveLength(2);
+});
+
+it("shoot-groups-by-fingerprint",async()=>{
+  const f=await shootFixture();
+  const alias=join(f.root,"also-first.mp4");
+  await writeFile(alias,"first recording");
+  await f.library.add("rushes",[alias]);
+  f.reset();
+  const foreign="eeeeeeeeeeeeeeeeeeeeeeee";
+  f.account.searchRows=video_id=>video_id===f.first.indexedAssetId ?
+    [{video_id:foreign,rank:1,start:0,end:4},{video_id,rank:2,start:4,end:8}] :
+    video_id===f.second.indexedAssetId ? [{video_id,rank:3,start:8,end:12}] : [];
+  const reply=await f.shoot({maxIncidents:2});
+  expect(Object.keys(reply.candidatesByFingerprint).sort()).toEqual([f.first.recordingSha256,f.second.recordingSha256].sort());
+  expect(reply.candidatesByFingerprint[f.first.recordingSha256]?.candidates).toMatchObject([{start:100,end:200}]);
+  expect(reply.candidatesByFingerprint[f.second.recordingSha256]?.candidates).toMatchObject([{start:200,end:300}]);
+  expect(reply.counts).toMatchObject({hitRecordings:2,unmatchedHits:1});
+  expect(f.events.filter(line=>/unmatched/i.test(line))).toHaveLength(1);
+  const searches=f.account.requests.filter(row=>row.path==="/search");
+  expect(searches).toHaveLength(1);
+  expect(new Map<string,string>(JSON.parse(searches[0]!.body)).get("filter")).toContain(f.first.indexedAssetId);
+  expect(JSON.stringify([reply,f.events,f.account.requests,f.geminiRequests,await filesBelow(f.options.outputRoot)])).not.toContain(foreign);
+});
+
+it.each([undefined,"gemini","twelvelabs"])("shoot-search-no-fallback on grader %s",async grader=>{
+  const f=await shootFixture();
+  for (const [reason,status] of [["index-timeout",0],["network",503],["request-timeout",408],
+    ["quota",402],["rate-limit",429],["key-refused",401],["media-limit",413],["invalid-reply",400]] as const) {
+    f.reset();
+    f.account.indexing=status===0;
+    f.account.searchResponse=status ? ()=>Response.json({},{status}) : undefined;
+    const error=await f.shoot({grader}).then(()=>undefined,e=>e);
+    expect(f.uploadedBytes,reason).toEqual([]);
+    expect(f.account.requestMediaBytes.filter(Boolean),reason).toEqual([]);
+    expect(f.geminiRequests,reason).toEqual([]);
+    expect(error,reason).toMatchObject({details:{reason}});
+    expect(error.message).toContain("analyze --video FILE");
+  }
+  f.reset();
+  const search = await import("../src/adapters/twelvelabs-search.js");
+  const {ContractError} = await import("../src/domain/contract-error.js");
+  f.account.indexing=false;
+  const unavailable=vi.spyOn(search,"searchLibrary").mockRejectedValueOnce(
+    new ContractError("CAPABILITY_MISSING","Fixture media unavailable.",{reason:"local-media-unavailable"}));
+  try {
+    await expect(f.shoot({grader})).rejects.toMatchObject({message:expect.stringContaining("analyze --video FILE"),
+      details:{reason:"local-media-unavailable",enginePlan:{used:null,reason:"local-media-unavailable"}}});
+    expect(f.uploadedBytes).toEqual([]);
+    expect(f.geminiRequests).toEqual([]);
+    expect(f.account.requestMediaBytes.filter(Boolean)).toEqual([]);
+  } finally { unavailable.mockRestore(); }
+  await writeFile(join(f.deps.receiptDirectory,"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.json"),"invalid");
+  f.reset();
+  await expect(f.shoot({grader})).rejects.toMatchObject({message:expect.stringContaining("analyze --video FILE"),
+    details:{reason:"receipts-unreadable",sent:false}});
+  expect(f.events.filter(line=>line.startsWith("wire:"))).toEqual([]);
+});
+
+it.each([3,2])("keeps one hit per recording at B=1 and grades the top %i windows across the shoot",async limit=>{
+  const f=await shootFixture();
+  const ranked=[f.third,f.first,f.second];
+  f.account.searchRows=video_id=>{
+    const rank=ranked.findIndex(entry=>entry.indexedAssetId===video_id)+1;
+    return [{video_id,rank,start:rank*2,end:rank*2+3}];
+  };
+  f.account.placement=null;
+  const reply=await f.shoot({grader:"twelvelabs",maxIncidents:1,maxShootMoments:limit});
+  const documents=ranked.map(entry=>reply.candidatesByFingerprint[entry.recordingSha256]);
+  expect(documents.map(doc=>doc?.candidates.length)).toEqual([1,1,1]);
+  expect(Object.keys(reply.candidatesByFingerprint)).toHaveLength(3);
+  for (const [i,doc] of documents.entries()) {
+    const start=(i+1)*50;
+    expect(doc).toMatchObject({recording:{recordingSha256:ranked[i]!.recordingSha256},
+      candidates:[{start,end:start+75}]});
+  }
+  expect(reply.counts).toMatchObject({hitRecordings:3,returned:3,kept:3,scheduled:limit,omitted:3-limit});
+  const graded=f.account.requests.filter(r=>r.method==="POST" && r.path==="/analyze/tasks")
+    .map(r=>JSON.parse(r.body).video.asset_id).sort();
+  expect(graded).toEqual(ranked.slice(0,limit).map(entry=>entry.assetId).sort());
+});
+
+it("shoot-disclosure-before-request",async()=>{
+  const f=await shootFixture();
+  f.account.searchRows=video_id=>video_id===f.third.indexedAssetId ? [] :
+    [{video_id,rank:video_id===f.first.indexedAssetId ? 1 : 2,start:4,end:13}];
+  const reply=await f.shoot({maxShootMoments:1});
+  const firstWire=f.events.findIndex(line=>line.startsWith("wire:"));
+  const firstGrade=f.events.indexOf("wire:gemini");
+  const beforeSearch=f.events.slice(0,firstWire).join("\n");
+  expect(beforeSearch).toMatch(/Twelve Labs.*0 recordings.*0 (?:s|seconds).*0 bytes/i);
+  expect(beforeSearch).toMatch(/Gemini.*up to 3 recordings.*60 (?:s|seconds).*46 bytes/i);
+  expect(f.events.slice(firstWire,firstGrade).join("\n")).toMatch(/Gemini.*15 bytes/i);
+  expect(f.account.requestMediaBytes.filter(Boolean)).toEqual([]);
+  expect(f.uploadedBytes).toEqual(["first recording"]);
+  expect(f.geminiRequests).toHaveLength(1);
+  expect(reply.counts.hitRecordings).toBe(2);
+  expect(Object.keys(reply.candidatesByFingerprint)).toHaveLength(2);
+});
+
+it("shoot-path-private",async()=>{
+  const f=await shootFixture();
+  await rm(f.paths[1]!);
+  const reply=await f.shoot();
+  const files=await filesBelow(f.options.outputRoot);
+  expect(files.some(row=>row.path.endsWith("/manifest.json"))).toBe(true);
+  const surfaces={reply,files:files.map(row=>row.body),events:f.events,libraryRequests:f.account.requests,graderRequests:f.geminiRequests};
+  for (const marker of ["PRIVATE_SHOOT_DIRECTORY","PRIVATE_SHOOT_NAME",f.root])
+    expect(Object.keys(surfaces).filter(key=>JSON.stringify(surfaces[key as keyof typeof surfaces]).includes(marker)),marker).toEqual([]);
+  expect(JSON.stringify(await filesBelow(f.deps.receiptDirectory))).toContain("PRIVATE_SHOOT_DIRECTORY");
+});
+
+it("serves the shoot reply from analyze without a recording or context provider",async()=>{
+  const f=await shootFixture();
+  const recipe=join(f.root,"shoot-recipe.json");
+  await writeFile(recipe,JSON.stringify(f.options.recipe));
+  const {program}=await import("../src/cli-main.js");
+  const service=await import("../src/services/analyze.js");
+  vi.stubEnv("GEMINI_API_KEY","synthetic-gemini-key");
+  vi.stubEnv("TWELVELABS_API_KEY","synthetic-twelve");
+  vi.spyOn(service,"createDefaultAnalysisOrchestrator").mockImplementation(()=>new AnalysisOrchestrator(f.deps));
+  const stdout=vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  vi.spyOn(process.stderr,"write").mockImplementation(chunk=>{f.events.push(String(chunk));return true;});
+  try {
+    await program.parseAsync(["analyze","--library","rushes","--query","opening","--route","two-engines","--json",
+      "--recipe-file",recipe,"--output",f.options.outputRoot,"--max-shoot-moments","1"],{from:"user"});
+    const reply=validateCliDocument("analyze",stdout.mock.calls.map(([chunk])=>chunk).join(""));
+    expect(reply.counts).toMatchObject({hitRecordings:2,runs:2,scheduled:1,omitted:1});
+    expect(reply.enginePlan.disclosures[0]).toContain("0 bytes");
+    expect(f.uploadedBytes).toHaveLength(1);
+    const manifests=(await filesBelow(f.options.outputRoot)).filter(file=>file.path.endsWith("/manifest.json"));
+    expect(manifests).toHaveLength(2);
+    for (const {body} of manifests) {
+      const manifest=JSON.parse(body);
+      expect(manifest.enginePlan.disclosures[0]).toBe(reply.enginePlan.disclosures[0]);
+    }
+  } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
+
+it("shoot-path-private continues after one hit source fails clock verification",async()=>{
+  const f=await shootFixture();
+  const original=f.deps.withSourceRecording;
+  f.deps.withSourceRecording=async (path,...args)=>{
+    if (await readFile(path,"utf8")==="first recording") throw new Error("PRIVATE_SHOOT_NAME");
+    return original(path,...args);
+  };
+  const reply=await f.shoot();
+  expect(f.uploadedBytes).toEqual(["second recording"]);
+  expect(reply.results).toContainEqual({recordingSha256:f.first.recordingSha256,state:"failed",receiptId:f.first.receiptId});
+  expect(reply.counts).toMatchObject({runs:1,unmeasured:0,hitRecordings:2});
+  expect(JSON.stringify([reply,f.events,await filesBelow(f.options.outputRoot)])).not.toContain("PRIVATE_SHOOT_NAME");
+});
+
+it("continues the shoot when one hit recording cannot acquire snapshot storage",async()=>{
+  const f=await shootFixture();
+  const scratch=await import("../src/adapters/scratch.js");
+  const create=vi.spyOn(scratch,"createScratch").mockRejectedValueOnce(new Error("PRIVATE_SHOOT_DIRECTORY"));
+  try {
+    const reply=await f.shoot();
+    const [failed,graded]=[f.first,f.second].sort((a,b)=>a.recordingSha256.localeCompare(b.recordingSha256));
+    expect(reply.results).toEqual([
+      {recordingSha256:failed!.recordingSha256,state:"failed",receiptId:failed!.receiptId},
+      {recordingSha256:graded!.recordingSha256,state:"run",runId:expect.any(String)},
+    ]);
+    expect(reply.counts).toMatchObject({hitRecordings:2,runs:1,unmeasured:0});
+    expect(f.uploadedBytes).toEqual([graded===f.first ? "first recording" : "second recording"]);
+    expect(JSON.stringify([reply,f.events])).not.toContain("PRIVATE_SHOOT_DIRECTORY");
+  } finally { create.mockRestore(); }
+});
+
+it("shoot-groups-by-fingerprint grades adjacent cuts of one recording on their own assets",async()=>{
+  const f=await fixture();
+  const source=f.deps.withSourceRecording;
+  f.deps.withSourceRecording=(path,options,needs,tell,consume)=>source(path,options,needs,tell,async(file,clock,audio,picture)=>{
+    if (!options.from && !options.to) return consume(file,clock,audio,picture);
+    const cut=join(f.root,"cut-"+clock.from+".mp4");
+    await writeFile(cut,"fixture cut "+clock.from+" through "+clock.to);
+    return consume(cut,clock,audio,picture);
+  });
+  const indexed=[];
+  for (const [from,to] of [["0","10"],["10","20"]]) {
+    const run=await f.run({...searchRun,from,to});
+    indexed.push(run.manifest.library!.find(entry=>entry.operation==="index")!);
+  }
+  const [left,right]=indexed;
+  if (!left || !right) throw new Error("Missing fixture cuts.");
+  expect(left.assetId).not.toBe(right.assetId);
+  expect(left.recordingSha256).toBe(right.recordingSha256);
+  f.account.searchRows=video_id=>video_id===left.indexedAssetId ? [{video_id,rank:1,start:8,end:10}] : [{video_id,rank:1,start:0,end:2}];
+  f.account.requests.length=0;
+  f.account.placement=null;
+  const reply=await new AnalysisOrchestrator(f.deps).analyzeShoot({...f.options,video:undefined,library:"rushes",
+    query:["opening"],grader:"twelvelabs",detailConcurrency:2});
+  expect(reply.counts).toMatchObject({hitRecordings:1,runs:1,scheduled:2,omitted:0});
+  expect(reply.candidatesByFingerprint[left.recordingSha256]?.candidates.map(row=>[row.start,row.end])).toEqual([[200,250],[250,300]]);
+  const grades=f.account.requests.filter(r=>r.method==="POST" && r.path==="/analyze/tasks").map(r=>JSON.parse(r.body));
+  expect(grades).toHaveLength(2);
+  expect(grades).toEqual(expect.arrayContaining([
+    expect.objectContaining({video:{type:"asset_id",asset_id:left.assetId},start_time:6,end_time:10}),
+    expect.objectContaining({video:{type:"asset_id",asset_id:right.assetId},start_time:0,end_time:4}),
+  ]));
+  const manifests=await filesBelow(f.options.outputRoot);
+  const row=reply.results.find(r=>r.state==="run");
+  expect(row?.state).toBe("run");
+  if (row?.state==="run") {
+    const result=manifests.find(file=>file.path.endsWith("/"+row.runId+"/analysis-outcome.json"));
+    expect(JSON.parse(result!.body).candidates).toMatchObject({selected:2,failed:0,rejected:2});
+  }
+});
+
+it("shoot search creates no multipart session and grades a large hit on its indexed asset",async()=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  const [entry] = await (await libraryFor(f)).add("rushes",[f.video]);
+  expect(account.sessions).toHaveLength(1);
+  expect(account.parts.length).toBeGreaterThan(0);
+  expect(entry?.storageHost).toBe("storage.invalid");
+  const shoot = (forbidTwelvelabsMultipart:boolean)=>new AnalysisOrchestrator(f.deps).analyzeShoot({
+    ...f.options,video:undefined,library:"rushes",query:["opening"],grader:"twelvelabs",forbidTwelvelabsMultipart,
+  });
+  const rows=account.searchRows;
+  account.searchRows=()=>[];
+  account.wire.length=account.requests.length=account.requestMediaBytes.length=0;
+  expect((await shoot(false)).counts).toMatchObject({hitRecordings:0,runs:0});
+  expect(account.requests.filter(row=>row.path==="/search")).toHaveLength(1);
+  account.searchRows=rows;
+  expect((await shoot(true)).results).toEqual([
+    {recordingSha256:entry!.recordingSha256,state:"failed",receiptId:entry!.receiptId},
+  ]);
+  expect(account.requests.filter(row=>row.path==="/analyze/tasks")).toHaveLength(0);
+  expect((await shoot(false)).counts).toMatchObject({hitRecordings:1,runs:1,scheduled:1});
+  const grades=account.requests.filter(row=>row.method==="POST" && row.path==="/analyze/tasks");
+  expect(grades.map(row=>JSON.parse(row.body).video)).toEqual([{type:"asset_id",asset_id:entry!.assetId}]);
+  expect(account.wire.filter(row=>row.url===sessionEndpoint || row.method==="PUT")).toEqual([]);
+  expect(account.requestMediaBytes.filter(Boolean)).toEqual([]);
+  expect(account.sessions).toHaveLength(1);
+},30_000);
+
+async function routeCli(f: Awaited<ReturnType<typeof fixture>>, source: "ambient" | "ambient-only" | "command" | "missing",
   setting?: string, engines?: {proposer?:string;grader?:string}) {
   const {program} = await import("../src/cli-main.js");
   const settings = await import("../src/cli-settings.js");
@@ -949,10 +1320,10 @@ async function routeCli(f: Awaited<ReturnType<typeof fixture>>, source: "ambient
   const {writeFixtureRuntime} = await import("./helpers/key-command-runtime.js");
   const settingsPath = userSettingsPath(f.root, process.platform)!;
   await mkdir(dirname(settingsPath),{recursive:true,mode:0o700});
-  const environment: NodeJS.ProcessEnv = {GEMINI_API_KEY:"synthetic-gemini-key"};
+  const environment: NodeJS.ProcessEnv = source === "ambient-only" ? {} : {GEMINI_API_KEY:"synthetic-gemini-key"};
   const data: Record<string,unknown> = {};
   if (setting) data.defaultRoute = setting;
-  if (source === "ambient") environment.TWELVELABS_API_KEY = "synthetic-twelve";
+  if (source === "ambient" || source === "ambient-only") environment.TWELVELABS_API_KEY = "synthetic-twelve";
   if (source === "command") {
     data.keyCommands = {twelvelabs:[writeFixtureRuntime(f.root),"-e","process.stdout.write('synthetic-twelve')"]};
   }
@@ -982,6 +1353,60 @@ async function routeCli(f: Awaited<ReturnType<typeof fixture>>, source: "ambient
   };
   return {analyze,invoke,config};
 }
+
+const shootArgs = ["analyze","--json","--library","rushes","--query","opening"];
+
+it.each(["ambient-only","ambient"] as const)("names the shoot finder and discloses each recipient before contact (%s)",async source=>{
+  const f=await shootFixture();
+  try {
+    const cli=await routeCli(f,source);
+    vi.spyOn(await import("../src/services/analyze.js"),"createDefaultAnalysisOrchestrator")
+      .mockImplementation(()=>new AnalysisOrchestrator(f.deps));
+    const reply=validateCliDocument("analyze",await cli.invoke([...shootArgs,"--recipe-file",join(f.root,"recipe.json"),
+      "--output",f.options.outputRoot,"--no-calibrate","--no-derived-transcript","--no-screenshots"]));
+    const searches=f.account.requests.filter(r=>r.method==="POST" && r.path==="/search");
+    expect(searches).toHaveLength(1);
+    expect(new Map<string,string>(JSON.parse(searches[0]!.body)).get("query_text")).toBe("opening");
+    expect(reply.counts.hitRecordings).toBe(2);
+    const grader=source==="ambient-only" ? "twelvelabs" : "gemini";
+    expect(reply.enginePlan.used).toMatchObject({proposer:{engine:"twelvelabs",source:"flag"},grader:{engine:grader}});
+    const first=f.events.findIndex(line=>line.startsWith("wire:"));
+    expect(first).toBeGreaterThan(0);
+    const disclosures=f.events.slice(0,first).join("\n");
+    expect(disclosures).toMatch(/Twelve Labs.*query only.*0 recordings, 0 seconds, 0 bytes/);
+    expect(disclosures).toContain(grader==="gemini" ? "Gemini grades up to 3 recordings, 60 seconds, 46 bytes"
+      : "Twelve Labs grades up to 3 indexed recordings, 60 seconds, 0 new recording bytes");
+  } finally {vi.restoreAllMocks();}
+});
+
+async function expectShootRouteConflict(args:string[],setting?:string) {
+  const f=await shootFixture();
+  try {
+    const cli=await routeCli(f,"ambient",setting);
+    const service=await import("../src/services/analyze.js");
+    const create=vi.spyOn(service,"createDefaultAnalysisOrchestrator")
+      .mockImplementation(()=>new AnalysisOrchestrator(f.deps));
+    for (const flags of [[],["--dry-run"]]) {
+      await expect(cli.invoke([...shootArgs,...args,...flags])).rejects.toMatchObject({
+        code:"USAGE",details:{reason:"route-conflict"},
+      });
+    }
+    expect(create).not.toHaveBeenCalled();
+    expect(service.analyzeMeeting).not.toHaveBeenCalled();
+    expect(f.account.requests).toEqual([]);
+    expect(f.geminiRequests).toEqual([]);
+    expect(f.uploadedBytes).toEqual([]);
+    expect(f.events.filter(line=>line.startsWith("wire:"))).toEqual([]);
+  } finally {vi.restoreAllMocks();}
+}
+
+it.each(["flag","setting"])("refuses a one-engine shoot before either engine receives a request (%s)",async origin=>{
+  await expectShootRouteConflict(origin==="flag" ? ["--route","one-engine"] : [],origin==="setting" ? "one-engine" : undefined);
+});
+
+it("refuses a shoot with Gemini proposing before either engine receives a request",async()=>{
+  await expectShootRouteConflict(["--proposer","gemini"]);
+});
 
 it.each([false,true])("ambient-key-no-second-recipient pending=%s",async pending=>{
   const f = await fixture();
@@ -1071,6 +1496,7 @@ it("previews an unspecified proposer without acquiring an ambient recipient",asy
     const cli = await routeCli(f,"ambient");
     const doctor = validateCliDocument("doctor",await cli.invoke(["doctor","--json"]));
     expect(doctor.routeHint).toContain("--route two-engines");
+    expect(doctor.libraryRouteHint).toMatch(/--library.*Twelve Labs/);
     expect(doctor.routes).toEqual({
       default:{proposer:"gemini",grader:"gemini",reason:"second-key-ambient"},
       "two-engines":{proposer:"twelvelabs",grader:"gemini",reason:"route-flag"},
@@ -1193,5 +1619,123 @@ it.each([
     expect(reply.enginePlan).toMatchObject({reason,used:{proposer:{engine:"gemini"},grader:{engine:"gemini"}}});
     expect(reply.enginePlan.uploadMode).toBeUndefined();
     expect(manifest.enginePlan).toEqual(reply.enginePlan);
+  } finally {vi.restoreAllMocks();}
+});
+
+const librarySearchArgs = ["--library","rushes","--query","opening"];
+
+it("library-names-second-engine",async()=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient");
+    const run = await cli.analyze(...librarySearchArgs).then(result=>({result}), (error:unknown)=>({error}));
+    expect(f.account.requests.filter(r=>r.method==="POST" && r.path==="/search")).toHaveLength(1);
+    if ("error" in run) throw run.error;
+    const {reply,manifest} = run.result;
+    const first = f.events.findIndex(line=>line.startsWith("wire:"));
+    expect(first).toBeGreaterThan(0);
+    const opening = f.events.slice(0,first).join(" ");
+    expect(opening).toMatch(/Twelve Labs.*uploads missing media/);
+    expect(opening).toContain("Gemini grades selected video");
+    const roles = {proposer:{engine:"twelvelabs",model:"marengo3.0",source:"flag"},grader:{engine:"gemini"}};
+    expect(reply.enginePlan.used).toMatchObject(roles);
+    expect(manifest.enginePlan).toEqual(reply.enginePlan);
+    f.account.requests.length = 0;
+    vi.spyOn(await import("../src/services/source-recording.js"),"withSourceRecording").mockImplementation(f.deps.withSourceRecording);
+    const preview = JSON.parse(await cli.invoke(["analyze","--json","--dry-run","--source","none","--video",f.video,...librarySearchArgs]));
+    expect(preview.enginePlan.expected).toMatchObject(roles);
+    expect(f.account.requests).toEqual([]);
+  } finally {vi.restoreAllMocks();}
+});
+
+it.each(["flag","setting"] as const)("library-route-conflict %s",async origin=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient",origin==="setting" ? "one-engine" : undefined);
+    const error = await cli.analyze(...librarySearchArgs,...(origin==="flag" ? ["--route","one-engine"] : []))
+      .then(()=>null,(cause:unknown)=>cause);
+    expect(f.account.requests.map(r=>r.method+" "+r.path)).toEqual([]);
+    expect(error).toMatchObject({code:"USAGE",details:{reason:"route-conflict"}});
+  } finally {vi.restoreAllMocks();}
+});
+
+it("ambient-key-still-one-engine",async()=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient");
+    const named = await cli.analyze(...librarySearchArgs);
+    expect(named.reply.enginePlan.used.grader.engine).toBe("gemini");
+    f.account.requests.length = 0;
+    const ordinary = await cli.analyze();
+    expect(f.account.requests.map(r=>r.method+" "+r.path)).toEqual([]);
+    expect(ordinary.reply.enginePlan).toMatchObject({reason:"second-key-ambient",
+      used:{proposer:{engine:"gemini"},grader:{engine:"gemini"}}});
+  } finally {vi.restoreAllMocks();}
+});
+
+it.each([["--route","two-engines"],["--proposer","twelvelabs"],["--grader","twelvelabs"]])(
+  "allows a named library with a one-engine setting overridden by %s %s",async (flag,value)=>{
+    const f = await fixture();
+    try {
+      const cli = await routeCli(f,"ambient","one-engine");
+      const {reply} = await cli.analyze(...librarySearchArgs,flag,value);
+      expect(f.account.requests.some(r=>r.path==="/search")).toBe(true);
+      expect(reply.enginePlan.used.grader.engine).toBe(flag==="--grader" ? "twelvelabs" : "gemini");
+    } finally {vi.restoreAllMocks();}
+  });
+
+it.each([
+  ["--library","private-example","--proposer","gemini","--grader","gemini"],
+  ["--library","private-example","--proposer","gemini"],
+  ["--library","private-example","--query","private-example","--proposer","gemini","--grader","twelvelabs"],
+  ["--query","private-example","--proposer","gemini"],
+])("refuses unusable library or caller query before contact: %j",async (...args)=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient");
+    const error = await cli.analyze(...args).then(()=>null,(cause:unknown)=>cause);
+    expect(f.events.filter(line=>line.startsWith("wire:"))).toEqual([]);
+    expect(error).toMatchObject({code:"USAGE",details:{reason:"route-conflict"},message:expect.not.stringContaining("private-example")});
+  } finally {vi.restoreAllMocks();}
+});
+
+it.each(["flag","recipe"] as const)("keeps a Gemini proposer selected by %s with a named library",async origin=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient",undefined,origin==="recipe" ? {proposer:"gemini"} : undefined);
+    const {manifest} = await cli.analyze("--library","rushes","--grader","twelvelabs",...(origin==="flag" ? ["--proposer","gemini"] : []));
+    expect(manifest.enginePlan.used).toMatchObject({proposer:{engine:"gemini",source:origin},grader:{engine:"twelvelabs",source:"flag"}});
+    expect(f.account.requests.some(r=>r.method==="POST")).toBe(true);
+    expect(f.account.requests.filter(r=>r.path==="/search")).toEqual([]);
+  } finally {vi.restoreAllMocks();}
+});
+
+it("a one-engine run can use a recipe carrying optional search queries",async()=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"missing");
+    const path = join(f.root,"recipe.json");
+    const recipe = JSON.parse(await readFile(path,"utf8"));
+    await writeFile(path,JSON.stringify({...recipe,searchQueries:["opening"]}));
+    const {reply} = await cli.analyze();
+    expect(reply.enginePlan.used).toMatchObject({proposer:{engine:"gemini"},grader:{engine:"gemini"}});
+    expect(f.account.requests).toEqual([]);
+  } finally {vi.restoreAllMocks();}
+});
+
+it("offers usable Gemini retry arguments after a named library search fails",async()=>{
+  const f = await fixture();
+  f.account.searchRows = ()=>[{rank:"bad"}];
+  try {
+    const cli = await routeCli(f,"ambient");
+    const error = await cli.analyze("--library=rushes","--query","opening","--query=closing").then(()=>null,e=>e);
+    const retry = error.details.retryWith;
+    expect(retry).toContain(f.video);
+    expect(retry).not.toContain("opening");
+    expect(retry.some((arg:string)=>/^--(?:query|library)(?:=|$)/.test(arg))).toBe(false);
+    f.account.requests.length = 0;
+    const reply = JSON.parse(await cli.invoke(retry));
+    expect(reply.enginePlan.used.proposer.engine).toBe("gemini");
+    expect(f.account.requests).toEqual([]);
   } finally {vi.restoreAllMocks();}
 });

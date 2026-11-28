@@ -12,10 +12,18 @@ import { trustedDirectory } from "./job-path.js";
 import { copyReceipt, remoteId, type CleanupCall, type CopyReceipt } from "../domain/engine-receipts.js";
 import { ContractError } from "../domain/contract-error.js";
 
-const saved = z.strictObject({localPath:z.string().optional(),receipt:copyReceipt.refine(r=>r.owned && (r.retention === "keep" ? r.operation === "index" && !!r.library && !!r.recording && r.retentionSource === "named-library" : r.operation !== "index" && !r.library && r.retentionSource === "default")), pid:z.int().positive().nullable(), host:z.string()});
+function validSavedReceipt(r:Omit<CopyReceipt,"accountScope">) {
+  if (!r.owned) return false;
+  if (r.retention === "keep") return r.operation === "index" && !!r.library && !!r.recording && r.retentionSource === "named-library";
+  return r.operation !== "index" && !r.library && r.retentionSource === "default";
+}
+const saved = z.strictObject({localPath:z.string().optional(),receipt:copyReceipt.refine(validSavedReceipt), pid:z.int().positive().nullable(), host:z.string()});
+const listed = saved.extend({receipt:copyReceipt.partial({accountScope:true})
+  .refine(r=>validSavedReceipt(r) && (r.accountScope !== undefined || r.retention === "keep"))});
 type Saved = z.infer<typeof saved>;
-export type ReadableReceipts = {readable:true; path:string; records:Saved[]};
-type ReceiptScan = ReadableReceipts | {readable:false; path:string|null};
+type Listed = z.infer<typeof listed>;
+export type ReadableReceipts<T = Saved> = {readable:true; path:string; records:T[]};
+type ReceiptScan<T = Saved> = ReadableReceipts<T> | {readable:false; path:string|null};
 type Request = (path:string, init?: RequestInit) => Promise<Response>;
 const startupRetryMs = 3000;
 type RetryProgress = {signal:AbortSignal; confirmed:()=>void};
@@ -47,8 +55,8 @@ async function privateDir(dir:string, create:boolean) {
   return true;
 }
 
-async function pendingRecords(directory:string, includeDeleted=false) {
-  const found:Saved[] = [];
+async function pendingRecords<T extends Listed>(directory:string, includeDeleted:boolean, schema:{parse:(input:unknown)=>T}) {
+  const found:T[] = [];
   for (const file of await readdir(directory)) {
     if (!/^[a-f0-9-]{36}\.json$/.test(file)) continue;
     const handle = await open(join(directory,file),constants.O_NOFOLLOW | constants.O_RDONLY | constants.O_NONBLOCK);
@@ -57,7 +65,7 @@ async function pendingRecords(directory:string, includeDeleted=false) {
       const entry = await lstat(join(directory,file));
       if (!entry.isFile() || entry.dev !== info.dev || entry.ino !== info.ino) throw new Error("Unsafe receipt entry.");
       if (!info.isFile() || info.size > 16_384 || info.nlink !== 1 || (process.geteuid && (info.uid !== process.geteuid() || !(info.mode & 0o400) || (info.mode & 0o077)))) throw new Error("Unsafe receipt file.");
-      const row = saved.parse(JSON.parse(await handle.readFile("utf8")));
+      const row = schema.parse(JSON.parse(await handle.readFile("utf8")));
       if (row.receipt.receiptId+".json" !== file) throw new Error("Mismatched receipt identity.");
       if (includeDeleted || row.receipt.state !== "deleted") found.push(row);
     } finally { await handle.close(); }
@@ -65,21 +73,35 @@ async function pendingRecords(directory:string, includeDeleted=false) {
   return found;
 }
 
-export async function readScratchReceipts(directory?:string, create=false, includeDeleted=false):Promise<ReceiptScan> {
+async function scanReceipts<T extends Listed>(directory:string|undefined, create:boolean, includeDeleted:boolean, schema:{parse:(input:unknown)=>T}):Promise<ReceiptScan<T>> {
   try {
     directory ??= receiptDirectory();
     const exists = await privateDir(directory,create);
-    return {readable:true, path:directory, records:exists ? await pendingRecords(directory,includeDeleted) : []};
+    return {readable:true, path:directory, records:exists ? await pendingRecords(directory,includeDeleted,schema) : []};
   } catch {
     return {readable:false, path:directory ?? null};
   }
 }
 
-export function pendingMultipartCount(records:ReadableReceipts["records"], scope?:string) {
+export function readScratchReceipts(directory?:string, create=false, includeDeleted=false) {
+  return scanReceipts(directory,create,includeDeleted,saved);
+}
+
+export function readLibraryListReceipts(directory?:string) {
+  return scanReceipts(directory,false,false,listed);
+}
+
+// A live listing can reconcile only receipts that identify their account.
+export async function readScopedListReceipts(directory?:string):Promise<ReceiptScan> {
+  const scan = await readLibraryListReceipts(directory);
+  return scan.readable ? {...scan,records:scan.records.filter((row):row is Saved=>row.receipt.accountScope !== undefined)} : scan;
+}
+
+export function pendingMultipartCount(records:Listed[], scope?:string) {
   return records.filter(({receipt})=>receipt.reason==="multipart-unfinished" && (!scope || receipt.accountScope===scope)).length;
 }
 
-function accountScope(key:string) {
+export function accountScope(key:string) {
   return createHash("sha256").update("twelvelabs account\0").update(key).digest("hex");
 }
 
@@ -140,12 +162,12 @@ export class ScratchReceipts {
     })).map(group=>group.map(row=>row.receipt));
   }
 
-  async withLibrary<T>(name:string, work:(copies:CopyReceipt[])=>Promise<T>) {
+  async withLibrary<T>(name:string, work:(copies:CopyReceipt[])=>Promise<T>, read=readScratchReceipts) {
     const id = createHash("sha256").update(this.accountScope).update("\0").update(name).digest("hex");
     const lock = lease(join(this.directory,"library-"+id+".lock"),false);
     if (!lock) throw new ContractError("PROVIDER_UNREACHABLE","Another operation is updating this library.",{engine:"twelvelabs",phase:"index",reason:"network"});
     try {
-      const scan = await readScratchReceipts(this.directory);
+      const scan = await read(this.directory);
       if (!scan.readable) throw new ContractError("CAPABILITY_MISSING","Private receipts are unreadable.",{engine:"twelvelabs",phase:"prepare",sent:false,reason:"receipts-unreadable"});
       const rows = scan.records.filter(row=>row.receipt.retention==="keep" && row.receipt.library===name && row.receipt.accountScope===this.accountScope);
       for (const row of rows) if (row.localPath) this.paths.set(row.receipt.receiptId,row.localPath);

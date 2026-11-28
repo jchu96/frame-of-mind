@@ -48,16 +48,21 @@ You can also probe a file, make a proxy, slice a selection, grab a still and
 verify the frame count locally. [Premiere Pro walkthrough](docs/EDITING_WORKFLOW.md) ·
 [FFmpeg requirements by command](docs/RUNBOOK.md#ffmpeg-requirements-by-command)
 
-## Search one recording in a named library
+## Search recordings in a named library
 
 ```sh
 frameofmind library add --library rushes recording.mp4 --json
 frameofmind analyze --source none --video recording.mp4 --library rushes --query "opening remarks"
+frameofmind analyze --library rushes --query "opening remarks" --max-shoot-moments 6 --json
 frameofmind library list --json --local
 frameofmind library delete <receipt-id> --json
 ```
 
-What the run adds stays until you delete it or the provider's index expires. Live listing checks the index entry and source asset separately. Local listing shows their last known states. A timed-out run can resume with the same recording, selection and library. [Engine contract](docs/ENGINE_CONTRACT.md)
+On `analyze`, naming a library selects Twelve Labs for that run, even with a generic Twelve Labs key. In the search above, Twelve Labs receives the phrase and searches the recording, and Gemini grades the hits when its key is available. Add `--dry-run` to preview the recipients before uploading.
+
+Omit the recording to search the whole shoot. Read the candidates by recording fingerprint and follow each measured run by its run ID. Missing or changed files keep their indexed claims with an unmeasured reason.
+
+What the run adds stays until you delete it or the provider's index expires. Live listing checks the index entry and source asset separately. Local listing shows all last known rows and whether each belongs to the current key. Without an available key or a stored account scope, ownership is unknown. A timed-out run can resume with the same recording, selection and library. [Engine contract](docs/ENGINE_CONTRACT.md)
 
 ## Start a CLI job
 

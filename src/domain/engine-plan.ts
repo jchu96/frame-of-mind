@@ -4,6 +4,7 @@ import { ContractError, UsageError } from "./contract-error.js";
 
 export const recipeRolesSchema = z.strictObject({proposer:z.string().optional(),grader:z.string().optional()});
 type Roles = z.infer<typeof recipeRolesSchema>;
+type RunRoles = Roles & {library?:string; query?:readonly string[]};
 const role = actorSchema.extend({source:z.enum(["flag","recipe","default","file"])});
 const route = z.strictObject({proposer:role,grader:role});
 export const engineNames = ["gemini","twelvelabs"] as const;
@@ -31,12 +32,13 @@ function routeMode(value:unknown): RouteMode | undefined {
 }
 
 export function routePreference(flag:unknown, setting:unknown,
-  flags:Roles = {}, recipe:Roles = {}, file = false) {
+  flags:RunRoles = {}, recipe:Roles = {}, file = false) {
   const run = routeMode(flag);
   const mode = run ?? routeMode(setting);
   const namesSecond = (roles:Roles) => roles.grader === "twelvelabs" || (!file && roles.proposer === "twelvelabs");
-  const chosen = namesSecond({grader:flags.grader ?? recipe.grader,proposer:flags.proposer ?? recipe.proposer});
-  if (mode === "one-engine" && (namesSecond(flags) || namesSecond(recipe)) && (run || !namesSecond(flags))) {
+  const library = flags.library !== undefined;
+  const chosen = library || namesSecond({grader:flags.grader ?? recipe.grader,proposer:flags.proposer ?? recipe.proposer});
+  if (mode === "one-engine" && (library || namesSecond(flags) || namesSecond(recipe)) && (run || !namesSecond(flags))) {
     throw new UsageError("route-conflict","One-engine routing conflicts with the selected Twelve Labs role.");
   }
   return {run,mode,chosen};
@@ -60,6 +62,7 @@ export function routeNotice(decision:RouteDecision) {
 }
 
 export const enginePlanSchema = z.strictObject({
+  disclosures:z.array(z.string()).optional(),
   planned:route.nullable(),used:route.nullable(),expected:route.nullable(),reason:planReason.nullable(),
   uploadMode:z.enum(["direct","multipart"]).optional(), graderToldClaim:z.boolean().optional(), receiptIds:z.array(z.string()).optional(),
   retention:z.strictObject({gemini:z.enum(["provider","run"]).nullable(),twelvelabs:z.enum(["run","keep"]).nullable()}),
@@ -70,17 +73,26 @@ export const engineItemsSchema = z.array(z.strictObject({candidateId:z.string(),
   edges:z.strictObject({start:state,end:state})}));
 export type EngineItems = z.infer<typeof engineItemsSchema>;
 
-export function checkRoles(flags: Roles, file: boolean, recipe: Roles = {}) {
+function checkLibraryRoles(options:RunRoles, proposer?:string, grader?:string) {
+  if (!proposer || proposer === "twelvelabs") return;
+  const unusedLibrary = options.library !== undefined && grader !== undefined && grader !== "twelvelabs";
+  if (unusedLibrary || options.query?.length) {
+    throw new UsageError("route-conflict","The selected roles cannot serve the requested library or search.");
+  }
+}
+
+export function checkRoles(flags: RunRoles, file: boolean, recipe: Roles = {}) {
   if (file && flags.proposer !== undefined) throw new UsageError("conflicting-options", "Conflicting proposer options.");
   const proposer = file ? undefined : flags.proposer ?? recipe.proposer;
   const grader = flags.grader ?? recipe.grader;
   if ([proposer,grader].some(engine => engine !== undefined && engine !== "gemini" && engine !== "twelvelabs")) {
     throw new UsageError("unsupported-engine", "Unsupported engine.");
   }
+  checkLibraryRoles(flags,file ? "file" : proposer,grader);
 }
 
-export function enginePlan(options: Roles & {file:boolean; recipe?:Roles; model:string; retention:"provider"|"run";
-  library?:string; search?:boolean; available:boolean; twelveAvailable?:boolean; routeDecision?:RouteDecision; preview:boolean; withholdGraderClaim?:boolean; preflight?:EngineReason}): EnginePlan {
+export function enginePlan(options: RunRoles & {file:boolean; recipe?:Roles; model:string; retention:"provider"|"run";
+  search?:boolean; available:boolean; twelveAvailable?:boolean; routeDecision?:RouteDecision; preview:boolean; withholdGraderClaim?:boolean; preflight?:EngineReason}): EnginePlan {
   checkRoles(options,options.file,options.recipe);
   const keys = {gemini:options.available,twelvelabs:options.routeDecision?.includeSecond ?? Boolean(options.twelveAvailable)};
   for (const name of [options.file ? undefined : options.proposer ?? options.recipe?.proposer,options.grader ?? options.recipe?.grader]) {
@@ -88,15 +100,18 @@ export function enginePlan(options: Roles & {file:boolean; recipe?:Roles; model:
   }
   function select(key: keyof Roles): z.infer<typeof role> {
     if (key === "proposer" && options.file) return {engine:"file",model:null,source:"file"};
-    const choice = options[key] ?? options.recipe?.[key];
+    const namedByLibrary = key === "proposer" && options.library !== undefined && options.recipe?.proposer === undefined;
+    const flag = options[key] ?? (namedByLibrary ? "twelvelabs" : undefined);
+    const choice = flag ?? options.recipe?.[key];
     const preferred = key === "proposer" ? "twelvelabs" : "gemini";
     const engine = (choice ?? (keys[preferred] ? preferred : preferred === "gemini" ? "twelvelabs" : "gemini")) as EngineName;
     if (!keys[engine]) throw new ContractError("KEY_MISSING", "Set the selected engine key before analysis.", {engine});
     return {engine,model:engine === "gemini" ? options.model : key==="proposer" && options.search ? "marengo3.0" : PEGASUS_MODEL,
-      source:options[key] !== undefined ? "flag" : choice !== undefined ? "recipe" : "default"};
+      source:flag !== undefined ? "flag" : choice !== undefined ? "recipe" : "default"};
   }
   const anyChoice = options.grader ?? options.recipe?.grader ?? (!options.file ? options.proposer ?? options.recipe?.proposer : undefined);
-  const planned = keys.gemini || keys.twelvelabs || anyChoice ? {proposer:select("proposer"),grader:select("grader")} : null;
+  const planned = keys.gemini || keys.twelvelabs || anyChoice || options.library !== undefined ? {proposer:select("proposer"),grader:select("grader")} : null;
+  if (planned) checkLibraryRoles(options,planned.proposer.engine,planned.grader.engine);
   const uses = (engine:EngineName) => planned?.proposer.engine === engine || planned?.grader.engine === engine;
   const plan:EnginePlan = {planned,expected:options.preview ? planned : null,used:options.preview ? null : planned,reason:options.routeDecision?.reason ?? null,
     retention:{gemini:uses("gemini") ? options.retention : null,twelvelabs:uses("twelvelabs") ? options.library ? "keep" : "run" : null},
@@ -131,10 +146,11 @@ export function checkGeminiUploadSize(plan:EnginePlan, bytes:number, limit:numbe
 
 export function geminiRetry(argv: readonly string[], file: boolean) {
   const retry: string[] = [];
+  const replaced = ["--proposer","--grader","--library","--query"];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
-    if (arg === "--proposer" || arg === "--grader") i++;
-    else if (!arg.startsWith("--proposer=") && !arg.startsWith("--grader=") && arg !== "--dry-run") retry.push(arg);
+    if (replaced.includes(arg)) i++;
+    else if (arg !== "--dry-run" && !replaced.includes(arg.split("=",1)[0]!)) retry.push(arg);
   }
   if (!file) retry.push("--proposer", "gemini");
   return [...retry, "--grader", "gemini"];

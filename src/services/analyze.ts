@@ -1,3 +1,4 @@
+import { analyzeShoot, type ShootOptions, type ShootSource } from "./shoot-search.js";
 import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
 import { knownIndexExpiries, readScratchReceipts, ScratchReceipts, type ReadableReceipts } from "../adapters/twelvelabs-receipts.js";
 import type { EngineCall } from "../domain/engine-receipts.js";
@@ -429,11 +430,19 @@ export class AnalysisOrchestrator {
     return withMediaTransfer(() => this.run(options, execution));
   }
 
-  private async run(options: AnalyzeOptions, execution: AnalyzeExecutionOptions): Promise<AnalyzeResult> {
+  analyzeShoot(options:ShootOptions,execution:AnalyzeExecutionOptions={}) {
+    return withMediaTransfer(()=>analyzeShoot(options,execution,{
+      receiptDirectory:this.dependencies.receiptDirectory,now:this.now,sleep:this.sleep,
+      model:options.model ?? (applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL),
+      grade:(sourceOptions,source)=>this.run(sourceOptions,{...execution,routeDisclosed:true},source),
+    }));
+  }
+
+  private async run(options: AnalyzeOptions, execution: AnalyzeExecutionOptions, shoot?:ShootSource): Promise<AnalyzeResult> {
     checkRoles(options, options.candidatesFile !== undefined, options.recipe.engines);
     const progress = execution.progress ?? NOOP_PROGRESS_REPORTER;
     const queries = options.query ?? options.recipe.searchQueries ?? [];
-    const plan = enginePlan({...options, search:!!options.library && !!queries.length, file:options.candidatesFile !== undefined, recipe:options.recipe.engines,
+    const plan = shoot ? structuredClone(shoot.plan) : enginePlan({...options, search:!!options.library && !!queries.length, file:options.candidatesFile !== undefined, recipe:options.recipe.engines,
       model:options.model ?? (applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL),
       retention:options.retention ?? (options.keepUpload || options.remoteFileName ? "provider" : "run"),
       available:!!options.apiKey, twelveAvailable:!!options.twelvelabsKey, preview:false});
@@ -446,6 +455,7 @@ export class AnalysisOrchestrator {
       ? await readScratchReceipts(this.dependencies.receiptDirectory,usesTwelveLabs(plan)) : undefined;
     if (!execution.routeDisclosed) for (const line of disclosure(plan,options.recipe.twelveLabsSegments,knownIndexExpiries(ledger,options.library,options.twelvelabsKey),!!options.tighten)) await tellRoute(line);
     if (ledger && !ledger.readable) {
+      if (shoot) throw new ContractError("CAPABILITY_MISSING","Private receipts unavailable.",{reason:"receipts-unreadable"});
       const message = checkReceiptAccess(plan,ledger,retryArgv);
       if (message) await tellRoute(message);
     }
@@ -575,14 +585,28 @@ export class AnalysisOrchestrator {
       const recordingSizeBytes = (await stat(localVideo)).size;
       const duration = ranged || soundOnly ? sourceClock.elapsed(sourceClock.to - sourceClock.from)
         : await this.probeDuration(localVideo, {signal:execution.signal});
-      if (options.video) {
+      if (shoot) {
+        readCandidates({...shoot.document,candidates:[]},recording,"engine",sourceClock.observedEnd);
+        if (shoot.scheduled) {
+          const recipient=plan.used!.grader.engine==="gemini" ? "Gemini" : "Twelve Labs";
+          if (recipient==="Twelve Labs") {
+            checkDirectUpload(plan,recordingSizeBytes,retryArgv,{soundOnly,duration,picture},options.forbidTwelvelabsMultipart);
+          }
+          const line=recipient+" grades "+recordingSha256+" using "+
+            (recipient==="Gemini" ? "a full upload, "+recordingSizeBytes+" bytes" : "the indexed asset, 0 new recording bytes")+
+            ", "+duration+" seconds, source ["+sourceClock.from+","+sourceClock.observedEnd+").";
+          await shoot.disclose(line);
+          plan.disclosures=[...shoot.plan.disclosures!];
+        }
+      } else if (options.video) {
         const hint = checkDirectUpload(plan, recordingSizeBytes, retryArgv,{soundOnly,duration,picture},options.forbidTwelvelabsMultipart);
         if (hint && plan.reason) {
           await tellRoute(fallbackMessage(plan.reason));
           await tellRoute(hint);
         }
       }
-      const multipart = plan.uploadMode === "multipart" && usesTwelveLabs(plan);
+      // Every scheduled shoot window borrows its indexed asset, including a cut of a large source.
+      const multipart = !shoot && plan.uploadMode === "multipart" && usesTwelveLabs(plan);
       if (multipart) await tellRoute(multipartDisclosure);
       checkGeminiUploadSize(plan,recordingSizeBytes,MAX_RECORDING_BYTES);
       if (duration !== undefined && duration > maxVideoSeconds) {
@@ -637,6 +661,10 @@ export class AnalysisOrchestrator {
         {path:localVideo,originalPath,mime:uploadMimeType,bytes:recordingSizeBytes,duration,sha:recordingSha256,
           sentSha:uploadedCutSha256 ?? recordingSha256,clock:sourceClock},options.twelveLabsShape ?? "flat",options.indexWaitSeconds,
         this.now,this.sleep,tellRoute,recordUpload,execution.signal,options.library,queries,options.searchEvidence,options.maxIncidents) : undefined;
+      if (shoot) {
+        if (!twelve) throw new ContractError("CAPABILITY_MISSING","Private library unavailable.");
+        twelve.borrow(shoot.entries,shoot.search);
+      }
       let finishedCopies = false;
       const finishCopies = async () => {
         if (!catalog || !request || finishedCopies) return;
@@ -1101,7 +1129,9 @@ export class AnalysisOrchestrator {
             return measured("proposer",window,proposeOnce);
           }
         };
-        const proposed = fileRows ? undefined : await propose();
+        const proposed = shoot ? {document:{...shoot.document,candidates:shoot.document.candidates.slice(0,shoot.scheduled)},
+          index:{matchNotes:"Twelve Labs searched the named library.",moments:[]},metadata:new Map<string,IndexedMoment>()} :
+          fileRows ? undefined : await propose();
         if (twelve?.partial) await reportWarning(progress,{kind:"warning",stage:"indexing",message:"proposal-incomplete: Twelve Labs returned partial coverage."});
         assertNotCanceled(execution.signal);
         const index: AnalysisIndex = proposed?.index ?? {matchNotes:"Candidates supplied in a file.",moments:[]};
@@ -1200,7 +1230,12 @@ export class AnalysisOrchestrator {
           const originalWindow = candidate;
           const row = proposalsByWindow.get(candidate)!;
           const members = twelve?.searchAdapter?.members.get(row.id);
-          const placement = placementWindow(row,sourceClock,members);
+          const entryId=shoot?.search.entryByCandidate.get(row.id);
+          const entry=entryId && shoot ? shoot.entries.get(entryId) : undefined;
+          if (shoot && !entry?.assetId) throw new ContractError("PROVIDER_REFUSED","Invalid indexed grading window.",{reason:"invalid-reply"});
+          const placement = placementWindow(row,sourceClock,members,entry?.sentSpan);
+          const assetWindow=entry && placementWindow(row,sourceClock,members,entry.sentSpan,BigInt(entry.sentSpan[0]));
+          const gradingPlacement=engine==="twelvelabs" && assetWindow ? assetWindow : placement;
           if (placement) candidate = {...candidate,start:secondsToTimestamp(Math.floor(placement.start)),end:secondsToTimestamp(Math.ceil(placement.end))};
           // CLI jobs account against a separate upload grant and omit inline images.
           const frames = soundOnly || execution.jobScratchRoot ? undefined : await extractDetailStills(
@@ -1235,8 +1270,21 @@ export class AnalysisOrchestrator {
                   window.end = duration!;
                 }
                 if (duration !== undefined) window.end = Math.min(window.end,duration);
-                const detail = await measured("grader",[window.start,window.end],onReply=>adapterFor("grader").grade(onReply,
-                  {start:candidate.start, end:candidate.end, ...(placement && {placementWindow:placement}), ...(options.withholdGraderClaim ? {summary:"",withheld:true} : {summary:row.reason || row.label, surface:row.surface})},
+                if (shoot) {
+                  const imageBytes=(stills ?? []).reduce((sum,s)=>sum+Buffer.byteLength(s.base64,"base64"),0);
+                  const contextBytes=(options.runNotes ?? []).reduce((sum,n)=>sum+n.bytes,0)+
+                    Buffer.byteLength(options.recipe.interrogationInstruction)+Buffer.byteLength(options.focus ?? "")+
+                    (options.withholdGraderClaim ? 0 : Buffer.byteLength(row.reason || row.label)+Buffer.byteLength(row.surface ?? ""));
+                  const line=(engine==="gemini" ? "Gemini" : "Twelve Labs")+" grades "+recordingSha256+
+                    " ["+window.start+","+window.end+") seconds, "+(window.end-window.start)+" seconds, "+
+                    (stills?.length ?? 0)+" stills ("+imageBytes+" bytes), "+contextBytes+" bytes of grading context.";
+                  await shoot.disclose(line);
+                  plan.disclosures=[...shoot.plan.disclosures!];
+                }
+                const grade:RecordingEngine["grade"]=entry && engine==="twelvelabs" ? twelve!.gradeEntry.bind(twelve!,entry) :
+                  (...args:Parameters<RecordingEngine["grade"]>)=>adapterFor("grader").grade(...args);
+                const detail = await measured("grader",[window.start,window.end],onReply=>grade(onReply,
+                  {start:candidate.start, end:candidate.end, ...(gradingPlacement && {placementWindow:gradingPlacement}), ...(options.withholdGraderClaim ? {summary:"",withheld:true} : {summary:row.reason || row.label, surface:row.surface})},
                   effectiveTranscript && (alignment || transcriptIsDerived)
                     ? nearbyTranscript(
                         effectiveTranscript,
@@ -1273,7 +1321,7 @@ export class AnalysisOrchestrator {
                     inferenceWindow:[placement.start,placement.end],utc:this.now(),state:"attempted",result:"failed"};
                   tighteningCalls.push(call);
                   try {
-                    const reply=await twelve.tighten(placement,queries[Number(row.id.split("-")[1])-1]!);
+                    const reply=await twelve.tighten(assetWindow ?? placement,queries[Number(row.id.split("-")[1])-1]!,entry);
                     call.state="sent";
                     for (const edge of ["start","end"] as const) {
                       const refinement=reply[edge];
