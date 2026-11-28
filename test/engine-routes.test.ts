@@ -1195,3 +1195,102 @@ it.each([
     expect(manifest.enginePlan).toEqual(reply.enginePlan);
   } finally {vi.restoreAllMocks();}
 });
+
+const librarySearchArgs = ["--library","rushes","--query","opening"];
+
+it("library-names-second-engine",async()=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient");
+    const {reply,manifest} = await cli.analyze(...librarySearchArgs);
+    expect(f.account.requests.filter(r=>r.method==="POST" && r.path==="/search")).toHaveLength(1);
+    const first = f.events.findIndex(line=>line.startsWith("wire:"));
+    expect(first).toBeGreaterThan(0);
+    const opening = f.events.slice(0,first).join(" ");
+    expect(opening).toMatch(/Twelve Labs.*uploads missing media/);
+    expect(opening).toContain("Gemini grades selected video");
+    const roles = {proposer:{engine:"twelvelabs",model:"marengo3.0",source:"flag"},grader:{engine:"gemini"}};
+    expect(reply.enginePlan.used).toMatchObject(roles);
+    expect(manifest.enginePlan).toEqual(reply.enginePlan);
+    f.account.requests.length = 0;
+    vi.spyOn(await import("../src/services/source-recording.js"),"withSourceRecording").mockImplementation(f.deps.withSourceRecording);
+    const preview = JSON.parse(await cli.invoke(["analyze","--json","--dry-run","--source","none","--video",f.video,...librarySearchArgs]));
+    expect(preview.enginePlan.expected).toMatchObject(roles);
+    expect(f.account.requests).toEqual([]);
+  } finally {vi.restoreAllMocks();}
+});
+
+it.each(["flag","setting"] as const)("library-route-conflict %s",async origin=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient",origin==="setting" ? "one-engine" : undefined);
+    const error = await cli.analyze(...librarySearchArgs,...(origin==="flag" ? ["--route","one-engine"] : []))
+      .then(()=>null,(cause:unknown)=>cause);
+    expect(f.account.requests.map(r=>r.method+" "+r.path)).toEqual([]);
+    expect(error).toMatchObject({code:"USAGE",details:{reason:"route-conflict"}});
+  } finally {vi.restoreAllMocks();}
+});
+
+it("ambient-key-still-one-engine",async()=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient");
+    const named = await cli.analyze(...librarySearchArgs);
+    expect(named.reply.enginePlan.used.grader.engine).toBe("gemini");
+    f.account.requests.length = 0;
+    const ordinary = await cli.analyze();
+    expect(f.account.requests.map(r=>r.method+" "+r.path)).toEqual([]);
+    expect(ordinary.reply.enginePlan).toMatchObject({reason:"second-key-ambient",
+      used:{proposer:{engine:"gemini"},grader:{engine:"gemini"}}});
+  } finally {vi.restoreAllMocks();}
+});
+
+it.each([["--route","two-engines"],["--proposer","twelvelabs"],["--grader","twelvelabs"]])(
+  "allows a named library with a one-engine setting overridden by %s %s",async (flag,value)=>{
+    const f = await fixture();
+    try {
+      const cli = await routeCli(f,"ambient","one-engine");
+      const {reply} = await cli.analyze(...librarySearchArgs,flag,value);
+      expect(f.account.requests.some(r=>r.path==="/search")).toBe(true);
+      expect(reply.enginePlan.used.grader.engine).toBe(flag==="--grader" ? "twelvelabs" : "gemini");
+    } finally {vi.restoreAllMocks();}
+  });
+
+it.each([
+  ["--library","private-example","--proposer","gemini","--grader","gemini"],
+  ["--library","private-example","--proposer","gemini"],
+  ["--library","private-example","--query","private-example","--proposer","gemini","--grader","twelvelabs"],
+  ["--query","private-example","--proposer","gemini"],
+])("refuses unusable library or caller query before contact: %j",async (...args)=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient");
+    const error = await cli.analyze(...args).then(()=>null,(cause:unknown)=>cause);
+    expect(f.events.filter(line=>line.startsWith("wire:"))).toEqual([]);
+    expect(error).toMatchObject({code:"USAGE",details:{reason:"route-conflict"},message:expect.not.stringContaining("private-example")});
+  } finally {vi.restoreAllMocks();}
+});
+
+it("keeps explicit and recipe roles with a named library",async()=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"ambient",undefined,{proposer:"gemini"});
+    const {manifest} = await cli.analyze("--library","rushes","--grader","twelvelabs");
+    expect(manifest.enginePlan.used).toMatchObject({proposer:{engine:"gemini",source:"recipe"},grader:{engine:"twelvelabs",source:"flag"}});
+    expect(f.account.requests.some(r=>r.method==="POST")).toBe(true);
+    expect(f.account.requests.filter(r=>r.path==="/search")).toEqual([]);
+  } finally {vi.restoreAllMocks();}
+});
+
+it("a one-engine run can use a recipe carrying optional search queries",async()=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"missing");
+    const path = join(f.root,"recipe.json");
+    const recipe = JSON.parse(await readFile(path,"utf8"));
+    await writeFile(path,JSON.stringify({...recipe,searchQueries:["opening"]}));
+    const {reply} = await cli.analyze();
+    expect(reply.enginePlan.used).toMatchObject({proposer:{engine:"gemini"},grader:{engine:"gemini"}});
+    expect(f.account.requests).toEqual([]);
+  } finally {vi.restoreAllMocks();}
+});
