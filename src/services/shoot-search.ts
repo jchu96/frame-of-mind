@@ -125,6 +125,10 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
   } catch (error) {
     execution.signal?.throwIfAborted();
     const fault=error instanceof ContractError ? error : invalidLibraryReply();
+    const standIn = fetch as typeof fetch & {inMemoryShootProposal?:(hash:string)=>Promise<unknown>};
+    if (plan.planned?.proposer.source==="default" && plan.planned.grader.source==="default" && standIn.inMemoryShootProposal) {
+      for (const hash of files.keys()) await standIn.inMemoryShootProposal(hash);
+    }
     plan.reason=engineReason.safeParse(fault.details?.reason).data ?? "invalid-reply";
     plan.used=null;
     throw new ContractError(fault.code,shootFailureMessage,{...fault.details,enginePlan:plan});
