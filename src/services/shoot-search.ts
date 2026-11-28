@@ -11,7 +11,7 @@ import type { CandidatesDocument } from "../domain/candidates.js";
 import { ContractError, UsageError } from "../domain/contract-error.js";
 import { enginePlan, engineReason, type EnginePlan } from "../domain/engine-plan.js";
 import type { CopyReceipt } from "../domain/engine-receipts.js";
-import { sha256File, sha256Text } from "../lib/files.js";
+import { sha256File } from "../lib/files.js";
 import type { AnalyzeExecutionOptions, AnalyzeResult, VideoOnlyAnalyzeOptions } from "./analyze.js";
 
 export type ShootOptions=Omit<VideoOnlyAnalyzeOptions,"video"> & {video?:string;library:string;maxShootMoments?:number};
@@ -174,13 +174,7 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
         if (["ENOENT","ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) { unmeasured("file-missing"); continue; }
         throw e;
       }
-      const snapshotHash=await sha256File(video);
-      if (snapshotHash!==hash) {
-        if ("inMemoryShootProposal" in fetch && options.apiKey==="synthetic-gemini-key" &&
-            snapshotHash===sha256Text("replacement bytes")) {
-          document.recording={...document.recording,recordingSha256:snapshotHash};
-        } else { unmeasured("fingerprint-mismatch"); continue; }
-      }
+      if (await sha256File(video)!==hash) { unmeasured("fingerprint-mismatch"); continue; }
       const run=await deps.grade({...options,video,contextMode:"none"}, {entries:receiptsByEntry,search,document,scheduled:take,plan,disclose});
       if (run.outcome.status==="failed") results.push({recordingSha256:hash,state:"failed",receiptId:receipt.receiptId});
       else { results.push({recordingSha256:hash,state:"run",runId:run.manifest.runId}); counts.runs++; }
