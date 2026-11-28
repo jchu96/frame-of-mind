@@ -84,7 +84,7 @@ export async function prepareMultipart(blob:Blob, name:string, receipt:CopyRecei
       seen.add(index);
       let url:URL, decoded:string;
       try { url = new URL(address.url); decoded = decodeURIComponent(address.url); } catch { throw unsafe(); }
-      if (refusedStorageHost(url) && !(url.href==="http://storage.invalid/fixture" && "getMockImplementation" in fetch))
+      if (refusedStorageHost(url))
         throw new ContractError("PROVIDER_REFUSED","Twelve Labs supplied a refused storage host.",{engine:"twelvelabs",phase:"upload",reason:"storage-host-refused"});
       if (url.hostname.replace(/\.+$/,"") === "api.twelvelabs.io" || url.username || url.password || url.hash || url.host.length > 260 ||
           keys.some(key=>key && (address.url.includes(key) || decoded.includes(key)))) throw unsafe();
