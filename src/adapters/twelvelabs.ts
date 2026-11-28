@@ -5,7 +5,7 @@ import { ContractError, type FaultCode } from "../domain/contract-error.js";
 import { readCandidates, recordingIdentity, type Candidate } from "../domain/candidates.js";
 import { DIRECT_UPLOAD_BYTES, directUploadHint, libraryPolicy, PEGASUS_MODEL, type EngineReason } from "../domain/engine-plan.js";
 import { claimSentence, escapeEvidence } from "../domain/grader-claim.js";
-import { analysisDetailSchema, placedDetailSchema } from "../domain/schemas.js";
+import { analysisDetailSchema, placedDetailSchema, timestampSchema } from "../domain/schemas.js";
 import type { AnalysisRecipe, IndexedMoment } from "../domain/types.js";
 import type { RangeClock } from "../domain/range-clock.js";
 import { LibrarySearch } from "./twelvelabs-search.js";
@@ -119,6 +119,13 @@ export interface TwelveRecording {
 type GradeArguments = Parameters<RecordingEngine["grade"]>;
 const evidenceTimeInstruction = "Write evidence.timestamp as one recording-clock time in HH:MM:SS, never a range.";
 const optionalFieldInstruction = "Leave out a field when there is nothing to put in it. Never use an empty string.";
+const gradingFields = {
+  evidence: analysisDetailSchema.shape.evidence.unwrap().extend({
+    timestamp: timestampSchema.length(8).describe(evidenceTimeInstruction).optional(),
+  }).optional(),
+};
+const gradingDetail = analysisDetailSchema.extend(gradingFields).describe(optionalFieldInstruction);
+const placedGradingDetail = placedDetailSchema.extend(gradingFields).describe(optionalFieldInstruction);
 
 // The JSON was decoded for this grade alone. Only declared, optional fields
 // can disappear. Leave unknown keys and meaningful values for strict validation.
@@ -370,7 +377,7 @@ export class TwelveLabs implements RecordingEngine {
   async grade(...[onReply,candidate,transcript,recipe,focus,,notes,,stills]:GradeArguments) {
     const start = candidate.placementWindow?.start ?? timestampToSeconds(candidate.start);
     const end = Math.min(candidate.placementWindow?.end ?? timestampToSeconds(candidate.end),this.recording.duration ?? Infinity);
-    const schema = candidate.placementWindow ? placedDetailSchema : analysisDetailSchema;
+    const schema = candidate.placementWindow ? placedGradingDetail : gradingDetail;
     if (end-start < 1 || end-start > 7200) throw fault("grade","media-limit","The selected grading window is outside the Pegasus duration limit.");
     const images = (stills ?? []).map((still,i)=>({name:"still_"+i,media_type:"image",base64_string:still.base64}));
     const prompt = [recipe.interrogationInstruction, candidate.placementWindow?.instruction, focus && "Operator focus: "+focus,
@@ -381,9 +388,6 @@ export class TwelveLabs implements RecordingEngine {
       "Quote screen words only from an attached full-size still and cite its timestamp. Omit unreadable or unsupported words.",
       ...(stills ?? []).map((s,i)=>secondsToTimestamp(s.seconds)+" <@still_"+i+">")].filter(Boolean).join("\n");
     const responseSchema = toGeminiProviderSchema(schema);
-    responseSchema.description = optionalFieldInstruction;
-    const timestamp = responseSchema.properties?.evidence?.properties?.timestamp;
-    if (timestamp) timestamp.description = evidenceTimeInstruction;
     const result = await this.analyze("grade",{analysis_mode:"general",start_time:start,end_time:end,
       ...(images.length ? {prompt_v2:{input_text:prompt,media_sources:images}} : {prompt}),
       response_format:{type:"json_schema",json_schema:responseSchema}},onReply);

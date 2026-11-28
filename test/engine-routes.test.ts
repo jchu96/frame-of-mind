@@ -153,6 +153,7 @@ it("second-engine grader reply with an empty optional link validates", async () 
 it.each([
   ["range alone", {evidence:{timestamp:"00:00:06-00:00:07"}}],
   ["range with empty link", {where:{appUrl:""}, evidence:{timestamp:"00:00:06 to 00:00:07"}}],
+  ["three-digit hour", {evidence:{timestamp:"000:00:06"}}],
   ["empty required title", {title:""}],
   ["blank required detail value", {details:[{label:"Step",value:"  "}]}],
 ] as const)("answered grade with %s fails only that row and is recorded sent", async (_, fields) => {
