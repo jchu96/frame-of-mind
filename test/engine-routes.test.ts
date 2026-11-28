@@ -879,6 +879,23 @@ it("shoot-path-private continues after one hit source fails clock verification",
   expect(JSON.stringify([reply,f.events,await filesBelow(f.options.outputRoot)])).not.toContain("PRIVATE_SHOOT_NAME");
 });
 
+it("continues the shoot when one hit recording cannot acquire snapshot storage",async()=>{
+  const f=await shootFixture();
+  const scratch=await import("../src/adapters/scratch.js");
+  const create=vi.spyOn(scratch,"createScratch").mockRejectedValueOnce(new Error("PRIVATE_SHOOT_DIRECTORY"));
+  try {
+    const reply=await f.shoot();
+    const [failed,graded]=[f.first,f.second].sort((a,b)=>a.recordingSha256.localeCompare(b.recordingSha256));
+    expect(reply.results).toEqual([
+      {recordingSha256:failed!.recordingSha256,state:"failed",receiptId:failed!.receiptId},
+      {recordingSha256:graded!.recordingSha256,state:"run",runId:expect.any(String)},
+    ]);
+    expect(reply.counts).toMatchObject({hitRecordings:2,runs:1,unmeasured:0});
+    expect(f.uploadedBytes).toEqual([graded===f.first ? "first recording" : "second recording"]);
+    expect(JSON.stringify([reply,f.events])).not.toContain("PRIVATE_SHOOT_DIRECTORY");
+  } finally { create.mockRestore(); }
+});
+
 it("shoot-groups-by-fingerprint grades adjacent cuts of one recording on their own assets",async()=>{
   const f=await fixture();
   const source=f.deps.withSourceRecording;

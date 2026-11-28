@@ -32,6 +32,27 @@ type Dependencies={
 };
 export const shootFailureMessage="Library search could not finish. Each file can be analysed on its own with analyze --video FILE.";
 
+async function withSnapshot(localPath:string|undefined, hash:string, execution:AnalyzeExecutionOptions,
+  grade:(video:string)=>Promise<AnalyzeResult>):Promise<AnalyzeResult|"file-missing"|"fingerprint-mismatch"> {
+  if (!localPath) return "file-missing";
+  const scratch=await createScratch("analyze",execution.jobScratchRoot);
+  try {
+    // The private copy pins exactly the bytes checked, through every upload and measurement.
+    const video=join(scratch,"recording"+extname(localPath).toLowerCase());
+    const handle=await open(localPath,constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)).catch((error:NodeJS.ErrnoException)=>{
+      if (error.code==="ENOENT" || error.code==="ENOTDIR") return undefined;
+      throw error;
+    });
+    if (!handle) return "file-missing";
+    try {
+      if (!(await handle.stat()).isFile()) return "fingerprint-mismatch";
+      await pipeline(handle.createReadStream(),createWriteStream(video,{flags:"wx",mode:0o600}),{signal:execution.signal});
+    } finally { await handle.close(); }
+    if (await sha256File(video)!==hash) return "fingerprint-mismatch";
+    return await grade(video);
+  } finally { await rm(scratch,{recursive:true,force:true}); }
+}
+
 export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecutionOptions,deps:Dependencies) {
   const queries=options.query ?? options.recipe.searchQueries ?? [];
   const budget=options.maxIncidents;
@@ -152,36 +173,22 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
     const search=outcome.sources.get(hash)!;
     const take=scheduled.get(hash) ?? 0;
     search.receipt.omittedByLimit+=document.candidates.length-take;
-    const unmeasured=(reason:"file-missing"|"fingerprint-mismatch")=>{
-      results.push({recordingSha256:hash,state:"unmeasured",reason});
-      counts.unmeasured++;
-      counts.scheduled-=take;
-      counts.omitted+=take;
-    };
-    const scratch=await createScratch("analyze");
     try {
-      if (!localPath) { unmeasured("file-missing"); continue; }
-      // The private copy pins exactly the bytes checked, through every upload and measurement.
-      const video=join(scratch,"recording"+extname(localPath).toLowerCase());
-      try {
-        const handle=await open(localPath,constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-        try {
-          if (!(await handle.stat()).isFile()) { unmeasured("fingerprint-mismatch"); continue; }
-          await pipeline(handle.createReadStream(),createWriteStream(video,{flags:"wx",mode:0o600}),{signal:execution.signal});
-        } finally { await handle.close(); }
+      const run=await withSnapshot(localPath,hash,execution,video=>deps.grade({...options,video,contextMode:"none"},
+        {entries:receiptsByEntry,search,document,scheduled:take,plan,disclose}));
+      if (typeof run==="string") {
+        results.push({recordingSha256:hash,state:"unmeasured",reason:run});
+        counts.unmeasured++;
+        counts.scheduled-=take;
+        counts.omitted+=take;
+        continue;
       }
-      catch (e) {
-        if (["ENOENT","ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) { unmeasured("file-missing"); continue; }
-        throw e;
-      }
-      if (await sha256File(video)!==hash) { unmeasured("fingerprint-mismatch"); continue; }
-      const run=await deps.grade({...options,video,contextMode:"none"}, {entries:receiptsByEntry,search,document,scheduled:take,plan,disclose});
       if (run.outcome.status==="failed") results.push({recordingSha256:hash,state:"failed",receiptId:receipt.receiptId});
       else { results.push({recordingSha256:hash,state:"run",runId:run.manifest.runId}); counts.runs++; }
     } catch {
       execution.signal?.throwIfAborted();
       results.push({recordingSha256:hash,state:"failed",receiptId:receipt.receiptId});
-    } finally { await rm(scratch,{recursive:true,force:true}); }
+    }
   }
   return reply;
 }
