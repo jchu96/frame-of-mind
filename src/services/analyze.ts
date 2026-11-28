@@ -1243,7 +1243,7 @@ export class AnalysisOrchestrator {
                   await shoot.disclose(line);
                   plan.disclosures=[...shoot.plan.disclosures!];
                 }
-                const grade=entry && engine==="twelvelabs" ? twelve!.gradeEntry.bind(twelve!,entry) :
+                const grade:RecordingEngine["grade"]=entry && engine==="twelvelabs" ? twelve!.gradeEntry.bind(twelve!,entry) :
                   (...args:Parameters<RecordingEngine["grade"]>)=>adapterFor("grader").grade(...args);
                 const detail = await measured("grader",[window.start,window.end],()=>grade(
                   {start:candidate.start, end:candidate.end, ...(gradingPlacement && {placementWindow:gradingPlacement}), ...(options.withholdGraderClaim ? {summary:"",withheld:true} : {summary:row.reason || row.label, surface:row.surface})},
