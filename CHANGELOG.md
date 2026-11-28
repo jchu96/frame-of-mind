@@ -5,6 +5,7 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+- Naming a library on `analyze` selects Twelve Labs for that run, including when its key comes from the environment. One-engine conflicts and caller-supplied searches with an incompatible proposer now return `route-conflict` before either engine receives a request.
 - Twelve Labs grading keeps an otherwise valid window when an optional link or other optional field is blank. The grader is asked for one evidence timestamp in `HH:MM:SS`. A time range fails its row, and the call record shows `sent` when the grading request received a reply.
 - Ordinary analysis keeps footage on Gemini when it finds only a generic Twelve Labs credential alongside the Gemini key. Select Twelve Labs through its key command, a named role, the account’s `defaultRoute`, or `--route two-engines`. Doctor previews each route and identifies the source of each key.
 
