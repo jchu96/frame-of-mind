@@ -865,7 +865,17 @@ it("failed-entry-no-reupload",async()=>{
   for (const local of [true,false]) expect((await library.list(local)).entries).toMatchObject([failed]);
   const [receipt] = (await library.list(true)).entries;
   f.account.requests.length = 0;
-  await expect(f.run({library:"rushes"})).rejects.toMatchObject(indexFailure);
+  const error = await f.run({library:"rushes"}).then(()=>undefined,fault=>fault);
+  expect(error).toMatchObject(indexFailure);
+  const {writeFailure} = await import("../src/cli-contract.js");
+  const {withMediaTransfer} = await import("../src/lib/media-transfer.js");
+  const exitCode = process.exitCode;
+  try {
+    await withMediaTransfer(async()=>writeFailure(error,line=>{
+      const reply = validateCliDocument("analyze",line);
+      expect(reply.error).toMatchObject({...indexFailure,details:{...indexFailure.details,sent:false}});
+    }));
+  } finally { process.exitCode=exitCode; }
   await expect(library.add("rushes",[f.video])).rejects.toMatchObject(indexFailure);
   const creates = () => f.account.requests.filter(r=>r.method==="POST" &&
     (r.path==="/assets" || r.path.endsWith("/indexed-assets"))).map(r=>r.path);

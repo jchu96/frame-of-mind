@@ -22,10 +22,9 @@ export function indexEntryState(status:unknown):"ready"|"failed"|"indexing"|"unk
   }
 }
 
+export const indexFailedMessage = "The provider could not index this recording. Delete it from the library and add it again, or analyse the file on its own with analyze --video FILE.";
 export function indexFailed() {
-  return new ContractError("PROVIDER_REFUSED",
-    "The provider could not index this recording. Delete it from the library and add it again, or analyse the file on its own with analyze --video FILE.",
-    {engine:"twelvelabs",phase:"index",reason:"index-failed"});
+  return new ContractError("PROVIDER_REFUSED",indexFailedMessage,{engine:"twelvelabs",phase:"index",reason:"index-failed"});
 }
 
 export function invalidLibraryReply() {
