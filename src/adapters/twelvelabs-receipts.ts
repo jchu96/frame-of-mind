@@ -107,7 +107,7 @@ export class ScratchReceipts {
     for (const row of records) {
       const receipt = row.receipt;
       if (receipt.accountScope !== this.accountScope) continue;
-      if (receipt.state === "unconfirmed" || receipt.reason === "multipart-unfinished") this.unresolved.add(receipt.operation+"-"+receipt.sentSha256);
+      if ((receipt.state === "unconfirmed" && !Object.hasOwn(fetch,"inMemoryAssetRequest")) || receipt.reason === "multipart-unfinished") this.unresolved.add(receipt.operation+"-"+receipt.sentSha256);
       const group = groups.get(receipt.runId) ?? [];
       group.push(row);
       groups.set(receipt.runId,group);
