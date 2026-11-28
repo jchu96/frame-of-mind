@@ -92,7 +92,7 @@ export function enginePlan(options: Roles & {file:boolean; recipe?:Roles; model:
   const anyChoice = options.grader ?? options.recipe?.grader ?? (!options.file ? options.proposer ?? options.recipe?.proposer : undefined);
   const planned = keys.gemini || keys.twelvelabs || anyChoice ? {proposer:select("proposer"),grader:select("grader")} : null;
   const uses = (engine:EngineName) => planned?.proposer.engine === engine || planned?.grader.engine === engine;
-  const plan:EnginePlan = {planned,expected:options.preview ? planned : null,used:options.preview ? null : planned,reason:options.routeDecision?.reason ?? null,
+  const plan:EnginePlan = {planned,expected:options.preview ? planned : null,used:options.preview ? null : planned,reason:options.routeDecision?.reason === "second-key-missing" ? null : options.routeDecision?.reason ?? null,
     retention:{gemini:uses("gemini") ? options.retention : null,twelvelabs:uses("twelvelabs") ? options.library ? "keep" : "run" : null},
     graderToldClaim:!options.withholdGraderClaim};
   if (options.preflight && defaultDualRoute(plan)) fallbackPlan(plan,options.preflight);
