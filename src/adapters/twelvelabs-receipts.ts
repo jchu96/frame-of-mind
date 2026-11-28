@@ -300,5 +300,8 @@ export class ScratchReceipts {
     if (!result.ok) return result.status === 409 ? receipt.assetId ? "linked" : "task-pending" : "delete-refused";
     return (await request(path)).status === 404 ? null : "unconfirmed-deletion";
   }
-  async finish(request:Request) { await this.cleanup(this.copies.filter(r=>r.retention==="run" && r.owned), request); }
+  async finish(request:Request) {
+    for (const borrowed of this.copies.filter(r=>!r.owned && r.assetId)) await request("/assets/"+borrowed.assetId,{method:"DELETE"});
+    await this.cleanup(this.copies.filter(r=>r.retention==="run" && r.owned), request);
+  }
 }
