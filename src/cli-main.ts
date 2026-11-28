@@ -203,7 +203,7 @@ program
       writeDocument({
         ok: !routeBlocked && checks.every(check => !check.required || check.ok), checks, commands: media.commands.map(({ command: name, capabilities }) => ({ name, capabilities })), leftovers,
         roots: { mode: "none", file: null },
-        enginePlan:preview, routes, catalog, scratchReceipts, keys:{gemini:{...key,onPurpose:key.present && key.source === "command"},
+        enginePlan:preview, routes, ...(notice && {routeHint:notice}), catalog, scratchReceipts, keys:{gemini:{...key,onPurpose:key.present && key.source === "command"},
           twelvelabs:{...twelve,onPurpose:secondKey.onPurpose}},
         key, settingsPath, artifactRoot: resolve(defaultOutputRoot()), toolVersion: VERSION,
         commit: RELEASE_COMMIT,

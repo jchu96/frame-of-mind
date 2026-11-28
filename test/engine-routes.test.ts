@@ -815,6 +815,7 @@ it("previews an unspecified proposer without acquiring an ambient recipient",asy
   try {
     const cli = await routeCli(f,"ambient");
     const doctor = validateCliDocument("doctor",await cli.invoke(["doctor","--json"]));
+    expect(doctor.routeHint).toContain("--route two-engines");
     expect(doctor.routes).toEqual({
       default:{proposer:"gemini",grader:"gemini",reason:"second-key-ambient"},
       "two-engines":{proposer:"twelvelabs",grader:"gemini",reason:"route-flag"},
