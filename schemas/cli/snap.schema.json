@@ -70,7 +70,7 @@
             "required": ["basis", "text", "precisionMs", "wordPass", "wordState"],
             "properties": {
               "basis": {"enum": ["sound-alone", "sound-and-word", "word-alone", "none"]},
-              "text": {"enum": ["sound alone", "sound alone, noisy", "sound agrees with word", "word alone, sound disagrees", "word alone, no sound boundary", "no sound boundary, no usable word", "ambiguous", "unavailable"]},
+              "text": {"enum": ["sound alone", "sound alone, noisy", "sound alone, word disagrees", "sound agrees with word", "word alone, sound disagrees", "word alone, no sound boundary", "no sound boundary, no usable word", "ambiguous", "unavailable"]},
               "precisionMs": {"type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
               "wordPass": {"type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
               "wordState": {"enum": ["absent", "ineligible", "agrees", "disagrees", "sound-missing"]},

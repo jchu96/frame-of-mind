@@ -85,7 +85,7 @@ seconds. An unverified clip clock is uncertainty to preserve when reporting.
 
 Before planning a cut, read `frameTiming` in the probe result, its `INVALID_RATE` details or the run manifest. When the report shows a rate change or odd gaps, use the recording’s native tick positions in `sourceRange`.
 
-For `--snap speech`, quote the edge’s evidence text. An optional editor word end or second-engine word start can agree with sound. The inclusive signed windows (sound minus word) are −120 to +80 ms on ends and −150 to +150 ms on starts. A word alone can fill a miss or replace a disagreeing sound if it is the latest claim. Quote the word’s native count, author radius and tool radius. A miss without either source has null precision. All trial figures here are from synthetic voices only.
+For `--snap speech`, quote the edge’s evidence text. An optional editor word end or second-engine word start can agree with sound. The inclusive signed windows (sound minus word) are −120 to +80 ms on ends and −150 to +150 ms on starts. On clean sound, “sound agrees with word” and “sound alone, word disagrees” both keep the sound position and radius. A word alone can fill a miss or replace disagreeing noisy sound if it is the latest claim. For word placement quote the word’s native count, author radius and tool radius. A miss without either source has null precision. All trial figures here are from synthetic voices only.
 
 For a measured edge, quote both readings, for example “model end 21 s source
 (≈1 s), proposed cut 20.120 s source, 880 ms earlier, measured on a 10 ms grid,

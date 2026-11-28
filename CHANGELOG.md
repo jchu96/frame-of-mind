@@ -5,7 +5,7 @@ Semantic Versioning.
 
 ## [Unreleased]
 
-- Speech snap reports what placed each edge. An optional word pass can corroborate sound, fill a miss or retain a disagreeing sound as an alternative. Word placements preserve the author’s native claim and show the tool’s radius separately. The trial figures come from synthetic voices only.
+- Speech snap reports what placed each edge. Clean sound keeps its measured position and radius whether a word agrees or disagrees. An optional word pass can fill a miss or replace a disagreeing noisy measurement. Word placements preserve the author’s native claim and show the tool’s radius separately. The trial figures come from synthetic voices only.
 
 - Library lists now show whether each receipt belongs to the key in use. The offline list includes other keys’ receipts and reports unknown ownership when either side of the comparison is missing.
 

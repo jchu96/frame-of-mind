@@ -3,7 +3,7 @@ import { exactSeconds, fromMilliseconds } from "exact-time";
 import type { RangeClock } from "./range-clock.js";
 import type { Candidate } from "./candidates.js";
 import type { ProposalEdges } from "./proposal-edges.js";
-import { compareWord } from "./word-snap.js";
+import { compareWord, soundEvidence } from "./word-snap.js";
 import type { SnapEvidence } from "./times.js";
 import type { FileClock } from "./clock.js";
 
@@ -217,7 +217,7 @@ type WordItem = { proposal?: Candidate; proposalMembers?: Candidate[]; candidate
 type ExactRange = Record<Edge, bigint>;
 
 function rollbackConflicts(records: Record<Edge, SnapResult>[], ranges: ExactRange[],
-  soundPosition: (soundMs: number) => bigint, requests: Range[]) {
+  soundPosition: (soundMs: number) => bigint, requests: Range[], beforeWords?: Record<Edge, SnapResult>[]) {
   const order = ranges.map((r, i) => ({ ...r, i })).sort((a, b) =>
     a.start < b.start ? -1 : a.start > b.start ? 1 : a.end < b.end ? -1 : a.end > b.end ? 1 : 0);
   function overlap(a: ExactRange, b: ExactRange) {
@@ -230,22 +230,38 @@ function rollbackConflicts(records: Record<Edge, SnapResult>[], ranges: ExactRan
   }
   for (;;) {
     const conflicts = new Set<number>();
+    const restore = new Set<number>();
+    function conflict(...indices: number[]) {
+      for (const i of indices) conflicts.add(i);
+      if (beforeWords && indices.some(i => Object.values(beforeWords[i]!).some(s => s.status === "snapped" && !s.noisy))) {
+        for (const i of indices) restore.add(i);
+      }
+    }
     const proposed = ranges.map((_, i) => ({ start: position(i, "start"), end: position(i, "end") }));
     for (const [index, current] of order.entries()) {
       const range = proposed[current.i]!;
-      if (range.start >= range.end) conflicts.add(current.i);
+      if (range.start >= range.end) conflict(current.i);
       const prev = order[index - 1];
       if (!prev) continue;
       const neighbor = proposed[prev.i]!;
       if (overlap(neighbor, range) > overlap(prev, current) || (prev.end <= current.start && neighbor.start >= range.end)) {
-        conflicts.add(prev.i);
-        conflicts.add(current.i);
+        conflict(prev.i, current.i);
       }
     }
     let changed = false;
+    // A word placement can cross a clean mate or neighbor. Withdraw the placement
+    // first and recheck the original acoustic positions before refusing other snaps.
+    for (const i of restore) for (const edge of ["start", "end"] as const) {
+      const placed = records[i]![edge].evidence;
+      if (placed?.basis !== "word-alone") continue;
+      const sound = beforeWords![i]![edge];
+      records[i]![edge] = { ...sound, evidence: { ...soundEvidence(sound, "ineligible"), wordPass: placed.wordPass } };
+      changed = true;
+    }
+    if (changed) continue;
     for (const i of conflicts) for (const edge of ["start", "end"] as const) {
       const result = records[i]![edge];
-      if (result.status !== "snapped") continue;
+      if (result.status !== "snapped" || (beforeWords && !result.noisy)) continue;
       records[i]![edge] = { status: "ambiguous", alternativesMs: [...result.alternativesMs, requests[i]![edge] + result.shiftMs].sort((a, b) => a - b) };
       changed = true;
     }
@@ -255,7 +271,7 @@ function rollbackConflicts(records: Record<Edge, SnapResult>[], ranges: ExactRan
 
 export function proposeRecords(ranges: Range[], edges: Boundaries | undefined, clock: FileClock, settings: SnapSettings,
   windows?: readonly Record<Edge, {width:number; minMs:number; maxMs:number} | undefined>[],
-  words?: { clock: RangeClock; items: readonly WordItem[] }): SnapRun {
+  words?: { clock: RangeClock; items: readonly WordItem[]; searchClaims?: readonly ProposalEdges[] }): SnapRun {
   function select(r: Range, i: number, edge: Edge): SnapResult {
     const mate = r[edge === "start" ? "end" : "start"];
     if (!windows) return selectEdge(edges, edge, r[edge], clock, settings, mate);
@@ -279,15 +295,16 @@ export function proposeRecords(ranges: Range[], edges: Boundaries | undefined, c
         ? (edge === "start" ? item.proposalMembers[0] : item.proposalMembers.at(-1)) : item.proposal;
       const result = records[i]![edge];
       const ms = result.status === "snapped" ? ranges[i]![edge] + result.shiftMs : undefined;
-      return compareWord(result, edge, ms, { owner, claims: item.candidate.proposalEdges!, clock, width: windows?.[i]?.[edge]?.width });
+      return compareWord(result, edge, ms, { owner, claims: item.candidate.proposalEdges!, searchClaims: words.searchClaims?.[i], clock, width: windows?.[i]?.[edge]?.width });
     };
+    const beforeWords = records.map(r => ({...r}));
     for (const [i, record] of records.entries()) {
       record.start = compare(i, "start");
       record.end = compare(i, "end");
     }
     // Restoring a native claim can conflict with a neighbor that moved in the same direction.
     // Use the exact claims here, including fractions of a millisecond at a touching cut.
-    if (records.some(r => [r.start, r.end].some(s => s.evidence?.basis === "word-alone" || s.evidence?.basis === "sound-and-word"))) {
+    if (records.some(r => [r.start, r.end].some(s => s.evidence?.basis === "word-alone"))) {
       const native = words.items.map(({candidate}) => {
         const claims = candidate.proposalEdges!;
         const index = (edge: Edge) => {
@@ -296,7 +313,7 @@ export function proposeRecords(ranges: Range[], edges: Boundaries | undefined, c
         };
         return { start: index("start") * scale, end: index("end") * scale };
       });
-      rollbackConflicts(records, native, ms => BigInt(ms) * divisor, ranges);
+      rollbackConflicts(records, native, ms => BigInt(ms) * divisor, ranges, beforeWords);
     }
     for (const [i, record] of records.entries()) for (const edge of ["start", "end"] as const) {
       if (!record[edge].evidence) record[edge] = compare(i, edge);

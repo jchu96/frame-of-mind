@@ -29,7 +29,7 @@ export const timesV2Schema = z.strictObject({
 const fileClock = z.enum(["source", "reel"]);
 export const snapEvidenceSchema = z.strictObject({
   basis: z.enum(["sound-alone", "sound-and-word", "word-alone", "none"]),
-  text: z.enum(["sound alone", "sound alone, noisy", "sound agrees with word", "word alone, sound disagrees",
+  text: z.enum(["sound alone", "sound alone, noisy", "sound alone, word disagrees", "sound agrees with word", "word alone, sound disagrees",
     "word alone, no sound boundary", "no sound boundary, no usable word", "ambiguous", "unavailable"]),
   precisionMs: z.int().positive().nullable(), wordPass: z.int().positive().nullable(),
   wordState: z.enum(["absent", "ineligible", "agrees", "disagrees", "sound-missing"]),
@@ -40,6 +40,11 @@ export const snapEvidenceSchema = z.strictObject({
     if (!claim || claim.basis !== "word" || claim.pass !== e.wordPass || e.precisionMs === null ||
         e.precisionMs < claim.precisionMs || (e.wordState !== "disagrees" && e.wordState !== "sound-missing")) {
       ctx.addIssue({code:"custom", message:"Word placement must preserve the attributed pass and its precision."});
+    }
+  } else if (e.text === "sound alone, word disagrees") {
+    if (e.basis !== "sound-alone" || e.wordState !== "disagrees" || !e.wordClaim ||
+        e.wordClaim.basis !== "word" || e.wordClaim.pass !== e.wordPass || e.precisionMs === null) {
+      ctx.addIssue({code:"custom", message:"Clean disagreement must identify the word and keep the sound measurement."});
     }
   } else if (e.wordClaim || (e.basis === "none") !== (e.precisionMs === null) ||
       (e.basis === "sound-and-word" && (e.wordState !== "agrees" || e.wordPass === null))) {
@@ -85,10 +90,13 @@ const timesV3Schema = timesV2Schema.extend({
     const evidence = "snap" in e ? e.snap.evidence : undefined;
     if ("snap" in e && evidence) {
       const measuredBasis = evidence.basis === "sound-alone" || evidence.basis === "sound-and-word";
-      const floor = e.pointer.endsWith("/start") ? 100 : 150;
+      // Also read historical clean agreements widened to the old per-edge floor.
+      const agreedFloor = measured?.noisy ? 300 : e.pointer.endsWith("/start") ? 100 : 150;
       if (measuredBasis !== !!measured ||
           (e.snap.status === "word-preferred" && (evidence.basis !== "word-alone" || evidence.wordState !== "disagrees")) ||
-          (measured && evidence.basis === "sound-and-word" && measured.target.precisionMs < (measured.noisy ? 300 : floor)) ||
+          (measured?.noisy && evidence.text === "sound alone, word disagrees") ||
+          (measured && evidence.basis === "sound-and-word" && measured.target.precisionMs < agreedFloor &&
+            (measured.noisy || measured.target.precisionMs !== 50)) ||
           (measured?.exactTime && measured.exactTime.precisionMs !== measured.target.precisionMs)) {
         ctx.addIssue({code:"custom", path:["entries", i, "snap"], message:"Evidence disagrees with the measured edge."});
       }

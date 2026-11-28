@@ -8,8 +8,8 @@ import { validateCliDocument } from "./helpers/cli-schema.js";
 
 const clock = RangeClock.resolve({ unit: "samples", rate: { num: 48000, den: 1 }, length: 960000n }, {});
 type Pass = Candidate["chain"][number];
-function word(edge: Edge, at: number, precisionMs = 400, engine = edge === "start" ? "twelvelabs" : "editor"): Pass {
-  return { pass: 1, edge, at, precisionMs, by: { engine, model: null }, basis: "word" };
+function word(edge: Edge, at: number, precisionMs = 400, engine = edge === "start" ? "twelvelabs" : "premiere"): Pass {
+  return { pass: 1, edge, at, precisionMs, by: { engine, model: engine === "premiere" ? "1.0" : null }, basis: "word" };
 }
 function row(chain: Pass[], start = 48000, end = 288000): Candidate {
   return { id: "remark", start, end, precisionMs: {start: 1000, end: 1000}, basis: {start: "model", end: "model"},
@@ -29,7 +29,7 @@ test.each(["start", "end"] as const)("signed-word-window compares both inclusive
   const right = (edge === "start" ? 150 : 80) * 48;
   for (const [delta, status] of [[left-1,"word-preferred"], [left,"snapped"], [right,"snapped"], [right+1,"word-preferred"]] as const) {
     const owner = row([word(edge, 3000 * 48 - delta)]);
-    const result = compareWord(sound(3000), edge, 3000, context(owner));
+    const result = compareWord(sound(3000, true), edge, 3000, context(owner));
     expect(result.status).toBe(status);
     expect(result.evidence?.wordState).toBe(status === "snapped" ? "agrees" : "disagrees");
   }
@@ -45,8 +45,18 @@ test("signed-word-window carries the wider of the noisy radius and the word radi
   }
 });
 
+test("clean-sound-word-changes-nothing searches from the preceding nonword pass on each edge", () => {
+  const shot = {...word("start", 50000, 600), basis:"shot" as const};
+  const first = word("start", 51500, 120);
+  const last = word("end", 288500, 150);
+  const owner = row([shot, {...first,pass:2}, {...last,pass:3}]);
+  const control = proposalEdges(row([shot]), clock);
+  expect(proposalEdges(owner, clock, "sound-search")).toEqual(control);
+  expect(proposalEdges(owner, clock)).toMatchObject({start:{at:51500,pass:2},end:{at:288500,pass:3}});
+});
+
 test("no-usable-pass excludes forbidden authors and edges from agreement and filling", () => {
-  for (const [edge, engine] of [["start","editor"], ["end","twelvelabs"], ["start","transcribe"],
+  for (const [edge, engine] of [["start","premiere"], ["end","editor"], ["end","twelvelabs"], ["start","transcribe"],
     ["end","frame-of-mind"], ["end","unknown"]] as const) {
     const c = context(row([word(edge, 144000, 90, engine)]));
     for (const ms of [3000, 3200]) {
@@ -66,7 +76,7 @@ test("no-usable-pass excludes forbidden authors and edges from agreement and fil
 test("word-fill-and-disagree keeps native precision and separates estimates from measurements", () => {
   const c = context(row([word("end", 144000, 120)]), 120);
   const fill = compareWord(miss, "end", undefined, c);
-  const reject = compareWord(sound(3110), "end", 3110, c);
+  const reject = compareWord(sound(3110, true), "end", 3110, c);
   for (const [result, text] of [[fill, "word alone, no sound boundary"], [reject, "word alone, sound disagrees"]] as const) {
     expect(result.evidence).toMatchObject({basis:"word-alone", text, precisionMs:150, wordPass:1,
       wordClaim:{unit:"sample", samples:"144000", precisionMs:120, pass:1}});
@@ -84,7 +94,7 @@ test("word-fill-and-disagree keeps native precision and separates estimates from
 test("latest-claim-and-old-bundle allows older agreement and preserves the latest fallback", () => {
   const first = word("end", 144000, 420);
   const c = context(row([first, {...first, pass:2, basis:"shot", at:145000, precisionMs:180}]), 180);
-  expect(compareWord(sound(3040), "end", 3040, c)).toMatchObject({target:{precisionMs:420},
+  expect(compareWord(sound(3040), "end", 3040, c)).toMatchObject({target:{precisionMs:50},
     evidence:{basis:"sound-and-word", wordPass:1}});
   for (const acoustic of [miss, {status:"ambiguous", alternativesMs:[3040]}, {status:"unavailable"}] as const) {
     const result = compareWord(acoustic as SnapResult, "end", undefined, c);
@@ -103,7 +113,7 @@ test("signed-word-window scans past a word outside the latest search radius", ()
   const latest = {...newer, basis:"shot" as const, pass:3, at:3000 * 48, precisionMs:120};
   const c = context(row([older,newer,latest], 48000, 3000 * 48), 120);
   expect(compareWord(sound(3000), "end", 3000, c).evidence).toMatchObject({
-    basis:"sound-and-word", wordPass:1, precisionMs:700,
+    basis:"sound-and-word", wordPass:1, precisionMs:50,
   });
 });
 
@@ -112,7 +122,7 @@ test("latest-claim-and-old-bundle respects member ownership, mate, cut and mixed
   const second = row([word("start", 98400, 400)], 98400, 192000);
   const rows = [first, second];
   const windows = rows.map(() => ({start:{width:500,minMs:0,maxMs:5000}, end:{width:500,minMs:0,maxMs:5000}}));
-  const point = {gapMs:500, gapLowerBound:false, sound:{noisy:false, floorDbfs:-90, speechAboveFloorDb:80}};
+  const point = {gapMs:500, gapLowerBound:false, sound:{noisy:true, floorDbfs:-90, speechAboveFloorDb:40}};
   const edges: Boundaries = {precisionMs:50, start:[{...point, ms:1880, oppositeMs:2300, coreStartMs:1880, coreEndMs:2300}],
     end:[{...point, ms:1860, oppositeMs:1400}]};
   const items = rows.map(proposal => ({proposal, candidate:{proposalEdges:proposalEdges(proposal,clock)}}));
@@ -126,6 +136,12 @@ test("latest-claim-and-old-bundle respects member ownership, mate, cut and mixed
   const mixed = proposeRecords(ranges, edges, "source", snapSettings(), windows, {clock,items});
   expect(mixed.records[1]!.start).toMatchObject({status:"ambiguous", alternativesMs:[1880]});
 
+  // The same conflict with a clean neighbor withdraws the conflicting word placement.
+  edges.start[0]!.sound = {noisy:false, floorDbfs:-90, speechAboveFloorDb:80};
+  const clean = proposeRecords(ranges, edges, "source", snapSettings(), windows, {clock,items});
+  expect(clean.records[1]!.start).toMatchObject({status:"snapped",target:{seconds:"1.880",precisionMs:50}});
+  expect(clean.records[0]!.end).toMatchObject({status:"snapped",target:{seconds:"1.860"},evidence:{wordState:"ineligible"}});
+
   const merged = {...items[0]!, proposalMembers:[first, row([])]};
   const own = proposeRecords([ranges[0]!], undefined, "source", snapSettings(), windows, {clock,items:[merged]});
   expect(own.records[0]!.end.evidence?.wordState).toBe("absent");
@@ -137,7 +153,7 @@ test("latest-claim-and-old-bundle respects member ownership, mate, cut and mixed
 
 test("snap-evidence-round-trip accepts a legacy CLI result and a new agreed radius", () => {
   const request = {clock:"source", edge:"end", at:"3"};
-  for (const result of [sound(3000), compareWord(sound(3000), "end", 3000, context(row([word("end",144000,427)])))]) {
+  for (const result of [sound(3000), compareWord(sound(3000, true), "end", 3000, context(row([word("end",144000,427)])))]) {
     const output = {schemaVersion:1, snapSettings:snapSettings(), request, result};
     expect(validateCliDocument("snap", JSON.stringify(output))).toEqual(output);
   }
