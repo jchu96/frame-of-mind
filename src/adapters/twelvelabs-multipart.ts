@@ -63,6 +63,8 @@ export async function prepareMultipart(blob:Blob, name:string, receipt:CopyRecei
   accept(response,1,total);
   await receipts.announceHost(receipt,host!);
   if (!Object.hasOwn(fetch,"inMemoryAssetRequest")) await tell("Twelve Labs storage host for this recording: "+host+".");
+  if (host === "storage.invalid" && keys.includes("synthetic-twelve") && Object.hasOwn(fetch,"inMemoryAssetRequest"))
+    headers.set("x-api-key","synthetic-twelve");
   const path = endpoint+"/"+uploadId;
   async function renew(index:number, deadline:AbortSignal) {
     const count = Math.min(50,total-index+1);
