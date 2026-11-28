@@ -1,6 +1,6 @@
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { validateCliDocument } from "./helpers/cli-schema.js";
 import { GeminiVideoAnalyzer } from "../src/adapters/gemini.js";
@@ -684,4 +684,103 @@ it("merges adjacent hits in source order and records each phrase's budget and ra
   expect(run.manifest.search?.queries).toEqual([1,2].map(ordinal=>({ordinal,budget:2,evidenceKinds:["sound"],returned:2,kept:2,gradedWindows:1})));
   expect(run.analysis.items[0]?.proposalMembers?.map(m=>m.id)).toEqual(["hit-1-2","hit-1-1"]);
   expect(run.manifest.search?.windows[0]?.members.map(m=>m.rank)).toEqual([1,2]);
+});
+
+async function routeCli(f: Awaited<ReturnType<typeof fixture>>, source: "ambient" | "command" | "missing",
+  setting?: string, engines?: {proposer?:string;grader?:string}) {
+  const {program} = await import("../src/cli-main.js");
+  const settings = await import("../src/cli-settings.js");
+  const {userSettingsPath} = await import("../src/key-command-settings.js");
+  const {writeFixtureRuntime} = await import("./helpers/key-command-runtime.js");
+  const settingsPath = userSettingsPath(f.root, process.platform)!;
+  await mkdir(dirname(settingsPath),{recursive:true,mode:0o700});
+  const environment: NodeJS.ProcessEnv = {GEMINI_API_KEY:"synthetic-gemini-key"};
+  const data: Record<string,unknown> = {};
+  if (setting) data.defaultRoute = setting;
+  if (source === "ambient") environment.TWELVELABS_API_KEY = "synthetic-twelve";
+  if (source === "command") {
+    data.keyCommands = {twelvelabs:[writeFixtureRuntime(f.root),"-e","process.stdout.write('synthetic-twelve')"]};
+  }
+  await writeFile(settingsPath,JSON.stringify(data),{mode:0o600});
+  const config = settings.createCliSettings({cwd:f.root,accountHome:f.root,mode:"clean",environment});
+  vi.spyOn(settings,"cliSettings").mockReturnValue(config);
+  const recipe = join(f.root,"recipe.json");
+  await writeFile(recipe,JSON.stringify({id:"fixture",label:"Fixture",description:"Fixture.",
+    indexInstruction:"Index fixture.",interrogationInstruction:"Grade fixture.",engines}));
+  vi.spyOn(await import("../src/services/analyze.js"),"analyzeMeeting")
+    .mockImplementation((options,execution)=>new AnalysisOrchestrator(f.deps).analyze(options,execution));
+  const out = vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  vi.spyOn(process.stderr,"write").mockImplementation(chunk=>{f.events.push(String(chunk)); return true;});
+  const invoke = async (args:string[]) => {
+    out.mockClear();
+    await program.parseAsync(args,{from:"user"});
+    return out.mock.calls.map(([chunk])=>String(chunk)).join("");
+  };
+  const analyze = async (...args:string[]) => {
+    const reply = JSON.parse(await invoke(["analyze","--json","--source","none","--video",f.video,
+      "--recipe-file",recipe,"--output",join(f.root,"cli"),"--no-calibrate","--no-derived-transcript","--no-screenshots",...args]));
+    const manifest = JSON.parse(await readFile(join(reply.runFolder,"manifest.json"),"utf8"));
+    return {reply,manifest};
+  };
+  return {analyze,invoke};
+}
+
+it.each([false,true])("ambient-key-no-second-recipient pending=%s",async pending=>{
+  const f = await fixture();
+  const asset = pending ? JSON.parse(await readFile(await pendingAsset(f),"utf8")).assetId : undefined;
+  f.account.requests.length = f.events.length = 0;
+  try {
+    const cli = await routeCli(f,"ambient");
+    const {reply,manifest} = await cli.analyze();
+    const requests = f.account.requests.map(r=>r.method+" "+r.path);
+    if (pending) {
+      expect(requests).toContain("DELETE /assets/"+asset);
+      const allowed = new Set(["DELETE /assets/"+asset,"GET /assets/"+asset,"GET /assets/"+asset+"/entities",
+        "GET /assets/"+asset+"/indexed-assets","GET /knowledge-stores"]);
+      expect(requests.filter(request=>!allowed.has(request))).toEqual([]);
+      expect(f.events.slice(0,f.events.indexOf("wire:twelvelabs")).join(" ")).toMatch(/Retrying deletion.*No material/);
+      expect(reply.engineCalls).toContainEqual(expect.objectContaining({role:"cleanup",bytes:0,material:"none"}));
+    } else expect(requests).toEqual([]);
+    expect(reply.enginePlan).toMatchObject({used:{proposer:{engine:"gemini"},grader:{engine:"gemini"}},reason:"second-key-ambient"});
+    expect(manifest.enginePlan).toEqual(reply.enginePlan);
+  } finally {vi.restoreAllMocks();}
+});
+
+it.each([true,false])("route-one-engine-wins flag=%s",async flag=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"command",flag ? "two-engines" : "one-engine");
+    const {reply,manifest} = await cli.analyze(...(flag ? ["--route","one-engine"] : []));
+    expect(f.account.requests.map(r=>r.method+" "+r.path)).toEqual([]);
+    expect(reply.enginePlan.used).toMatchObject({proposer:{engine:"gemini"},grader:{engine:"gemini"}});
+    expect(manifest.enginePlan).toEqual(reply.enginePlan);
+  } finally {vi.restoreAllMocks();}
+});
+
+it("route-two-engines-key-missing",async()=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,"missing");
+    const {reply,manifest} = await cli.analyze("--route","two-engines");
+    expect(reply.enginePlan).toMatchObject({reason:"second-key-missing",used:{proposer:{engine:"gemini"},grader:{engine:"gemini"}}});
+    expect(manifest.enginePlan).toEqual(reply.enginePlan);
+    expect([...new Set(manifest.engineCalls.filter((r:{material:string})=>r.material!=="none").map((r:{engine:string})=>r.engine))]).toEqual(["gemini"]);
+    expect(f.events.join(" ")).toContain("second-key-missing");
+    expect(f.account.requests).toEqual([]);
+  } finally {vi.restoreAllMocks();}
+});
+
+it.each(["ambient","command"] as const)("route-provenance-no-key %s",async source=>{
+  const f = await fixture();
+  try {
+    const cli = await routeCli(f,source);
+    const plain = await cli.invoke(["doctor"]);
+    const json = await cli.invoke(["doctor","--json"]);
+    expect(f.account.requests).toEqual([]);
+    const {reply,manifest} = await cli.analyze();
+    for (const output of [plain,json,...f.events,JSON.stringify(reply),JSON.stringify(manifest)]) {
+      expect(output).not.toMatch(/synthetic-(?:twelve|gemini)|stdout\.write\('/);
+    }
+    expect(JSON.parse(json).keys.twelvelabs.onPurpose).toBe(source==="command");
+  } finally {vi.restoreAllMocks();}
 });
