@@ -131,6 +131,53 @@ it("owned-delete retries only receipted assets on conflict and permission failur
   expect.soft([...f.account.assets]).toEqual([foreign]);
 });
 
+it("second-engine grader reply with an empty optional link validates", async () => {
+  const f = await fixture();
+  f.account.gradeReply = () => ({
+    ...verdict, where:{appUrl:"",step:" \t",surface:"Timeline"}, evidence:{timestamp:"00:00:01"},
+  });
+  const run = await f.run({proposer:"gemini",grader:"twelvelabs",maxIncidents:1});
+  expect(run.outcome.candidates.validated).toBe(1);
+  expect(run.analysis.items[0]?.result.where).toEqual({surface:"Timeline"});
+  expect(run.analysis.items[0]?.result.evidence?.timestamp).toBe("00:00:01");
+  const task = f.account.tasksCreated[0]!;
+  const prompt = task.prompt_v2?.input_text ?? task.prompt;
+  expect(prompt).toContain("HH:MM:SS, never a range");
+  expect(prompt).toContain("Never use an empty string");
+  expect(task.response_format).toMatchObject({json_schema:{
+    description:expect.stringContaining("Never use an empty string"),
+    properties:{evidence:{properties:{timestamp:{description:expect.stringContaining("HH:MM:SS, never a range")}}}},
+  }});
+});
+
+it.each([
+  ["range alone", {evidence:{timestamp:"00:00:06-00:00:07"}}],
+  ["range with empty link", {where:{appUrl:""}, evidence:{timestamp:"00:00:06 to 00:00:07"}}],
+  ["empty required title", {title:""}],
+  ["blank required detail value", {details:[{label:"Step",value:"  "}]}],
+] as const)("answered grade with %s fails only that row and is recorded sent", async (_, fields) => {
+  const f = await fixture();
+  f.account.gradeReply = task => task.start_time === 6 ? {...verdict,...fields} : verdict;
+  const run = await f.run({candidatesFile:f.candidatesFile,grader:"twelvelabs"});
+  expect(run.outcome).toMatchObject({status:"partial",candidates:{accepted:2,validated:2,failed:1},
+    failures:[{candidateId:"row-1",reason:"invalid-reply",attempts:1}]});
+  expect(run.analysis.items.map(item=>item.candidateId)).toEqual(["row-0","row-2"]);
+  expect(run.manifest.engineCalls?.filter(call=>call.role==="grader")).toMatchObject([
+    {state:"sent",result:"complete"}, {state:"sent",result:"failed",reason:"invalid-reply"}, {state:"sent",result:"complete"},
+  ]);
+  expect(f.account.grades).toBe(3);
+});
+
+it("records an attempted grade when asset verification fails before the grading request", async () => {
+  const f = await fixture();
+  f.account.wrongOwner = true;
+  const run = await f.run({candidatesFile:f.candidatesFile,grader:"twelvelabs",maxIncidents:1});
+  expect(f.account.grades).toBe(0);
+  expect(run.manifest.engineCalls?.filter(call=>call.role==="grader")).toMatchObject([
+    {state:"attempted",result:"failed",reason:"invalid-reply"},
+  ]);
+});
+
 it("stalled-quota-refused keeps completed verdicts and accounts for every selected window",async()=>{
   const f = await fixture();
   f.account.quotaAfter = 1;
