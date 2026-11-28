@@ -18,7 +18,7 @@ Record scratch-creation intent durably before issuing each request. Store the re
 
 ## Consequences
 
-The caller can preview routing offline and inspect what was sent, retained or deleted after a successful, partial or failed run. Interrupted remote creation can leave an unidentified copy. Later runs can reconcile known IDs without replaying an uncertain charge. Named libraries, search and whole-shoot analysis are outside this decision.
+The caller can preview routing offline and inspect what was sent, retained or deleted after a successful, partial or failed run. Interrupted remote creation can leave an unidentified copy. Later runs can reconcile known IDs without replaying an uncertain charge. A named library keeps the source and index entry at Twelve Labs under the account-scoped receipt. The opening disclosure and listing include any known index expiry. Each receipt records the source and entry states independently. The private catalog alone associates the receipt with a path. Later runs borrow a matching receipt and verify its IDs before reuse. An uncertain response leaves the receipt available for reconciliation. Only explicit deletion, or a retry of that deletion, removes kept resources. Whole-shoot analysis remains outside this decision.
 
 ## Amendment for a host named by the session
 

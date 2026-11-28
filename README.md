@@ -48,6 +48,17 @@ You can also probe a file, make a proxy, slice a selection, grab a still and
 verify the frame count locally. [Premiere Pro walkthrough](docs/EDITING_WORKFLOW.md) ·
 [FFmpeg requirements by command](docs/RUNBOOK.md#ffmpeg-requirements-by-command)
 
+## Search one recording in a named library
+
+```sh
+frameofmind library add --library rushes recording.mp4 --json
+frameofmind analyze --source none --video recording.mp4 --library rushes --query "opening remarks"
+frameofmind library list --json --local
+frameofmind library delete <receipt-id> --json
+```
+
+What the run adds stays until you delete it or the provider's index expires. Live listing checks the index entry and source asset separately. Local listing shows their last known states. A timed-out run can resume with the same recording, selection and library. [Engine contract](docs/ENGINE_CONTRACT.md)
+
 ## Start a CLI job
 
 > Experimental. The job commands may change or be removed in a later release.

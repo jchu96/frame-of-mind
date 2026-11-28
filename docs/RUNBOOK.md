@@ -2916,3 +2916,11 @@ only their names, SHA-256 digests and byte counts. Findings are model output and
 may quote or paraphrase notes, including a complete note body in a valid response.
 When sharing a bundle, treat findings as possibly containing note content.
 Studio context staging remains a separate policy.
+
+## Named recording libraries
+
+Use `library list --json --local` to inspect the private catalog offline. Use `library list --json` with the Twelve Labs key to check each entry and source. If the entry has expired and the source is present, the receipt still identifies that source for deletion. The list includes the known index expiry date.
+
+When indexing times out, keep the receipt ID and repeat the original analyze command with the same bytes, range, account and library. The default wait is 900 seconds plus half the selected duration, rounded up. Set `--index-wait-seconds N` to choose another limit. If identity is uncertain, inspect the live listing. A pending deletion names the outstanding resources. Resolve any shared use before repeating `library delete RECEIPT --json`. Two concurrent users can still change an entity link between a link check and deletion.
+
+`library add` uses whole files and limits each direct upload to 200 MB. A time range applies only to analysis. The local catalog is private to the operating-system account. Only that catalog associates receipt IDs with local paths.

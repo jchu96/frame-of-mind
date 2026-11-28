@@ -47,6 +47,7 @@ export function proposalEdges(row: Candidate, clock: RangeClock): ProposalEdges 
 
 export function resolveEdges(span: ExactSpan, claims: ProposalEdges, snaps: Partial<Record<Edge, Bound>>): ResolvedEdges {
   function edge(bound: Bound, claim: Claim, snap?: Bound): ResolvedEdges["start"] {
+    if (claim.basis==="search-hit" && claim.precisionMs>3000) return {status:"claim",bound:claim,by:claim.by};
     const measurement = bound.origin === "cut" ? bound : snap?.origin === "snap" ? snap : undefined;
     return measurement ? {status:"measured", bound:measurement, by:{engine:"frame-of-mind",model:null}}
       : {status:"claim", bound:claim, by:claim.by};
