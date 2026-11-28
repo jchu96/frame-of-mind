@@ -1,3 +1,4 @@
+import { claimSchema } from "./proposal-edges.js";
 import { boundSchema } from "./source-bound.js";
 import { z } from "zod";
 import { mediaClockSchema, rateSchema, timecodeSpecSchema } from "./media-clock.js";
@@ -26,21 +27,35 @@ export const timesV2Schema = z.strictObject({
 });
 
 const fileClock = z.enum(["source", "reel"]);
-const measured = approximate.extend({ gridMs: z.literal(10), precisionMs: z.literal([50, 200, 300]), origin: z.literal("audio-envelope") });
+export const snapEvidenceSchema = z.strictObject({
+  basis: z.enum(["sound-alone", "sound-and-word", "word-alone", "none"]),
+  text: z.enum(["sound alone", "sound alone, noisy", "sound agrees with word", "word alone, sound disagrees",
+    "word alone, no sound boundary", "no sound boundary, no usable word", "ambiguous", "unavailable"]),
+  precisionMs: z.int().positive().nullable(), wordPass: z.int().positive().nullable(),
+  wordState: z.enum(["absent", "ineligible", "agrees", "disagrees", "sound-missing"]),
+  wordClaim: claimSchema.optional(),
+});
+export type SnapEvidence = z.infer<typeof snapEvidenceSchema>;
+const evidence = snapEvidenceSchema.optional();
+const measured = approximate.extend({ gridMs: z.literal(10), precisionMs: z.int().positive(), origin: z.literal("audio-envelope") });
 const naturalMs = z.number().int().nonnegative();
 const alternativesMs = z.array(naturalMs).refine(xs => xs.every((x, i) => i === 0 || xs[i - 1]! < x));
+const acousticAlternatives = z.array(boundSchema.refine(b => b.origin === "snap" && [50, 200, 300].includes(b.precisionMs)));
 const frameReference = z.strictObject({
   clock: z.literal("timeline"), frames: whole, rate: rateSchema, dropFrame: z.boolean(),
   timecode: z.string().min(1), basis: z.enum(["onset", "last-speech-ms"]),
 });
 const snap = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("snapped"), exactTime:boundSchema.optional(), exactAlternatives:z.array(boundSchema).optional(), target: measured.extend({ clock: fileClock, seconds: seconds.endsWith("0") }),
+  z.strictObject({ status: z.literal("snapped"), evidence, exactTime:boundSchema.optional(), exactAlternatives:acousticAlternatives.optional(), target: measured.extend({ clock: fileClock, seconds: seconds.endsWith("0") }),
     timeline: measured.extend({ clock: z.literal("timeline") }).optional(), shiftMs: z.number().int(),
     floorDbfs: z.number().optional(), speechAboveFloorDb: z.number().optional(), noisy: z.boolean().optional(),
     gapMs: naturalMs, gapLowerBound: z.literal(true).optional(), alternativesMs, frameReference: frameReference.optional() }),
-  z.strictObject({ status: z.literal("no-boundary"), exactAlternatives:z.array(boundSchema).optional(), alternativesMs }),
-  z.strictObject({ status: z.literal("ambiguous"), exactAlternatives:z.array(boundSchema).optional(), alternativesMs: alternativesMs.refine(xs => xs.length > 0) }),
-  z.strictObject({ status: z.literal("unavailable") }),
+  z.strictObject({ status: z.literal("no-boundary"), evidence, exactAlternatives:acousticAlternatives.optional(), alternativesMs }),
+  z.strictObject({ status: z.literal("ambiguous"), evidence, exactAlternatives:acousticAlternatives.optional(), alternativesMs: alternativesMs.refine(xs => xs.length > 0) }),
+  z.strictObject({ status: z.literal("word-preferred"), evidence: snapEvidenceSchema, alternativesMs: alternativesMs.refine(xs => xs.length > 0),
+    exactAlternatives: acousticAlternatives.optional(), floorDbfs: z.number().optional(),
+    speechAboveFloorDb: z.number().optional(), noisy: z.boolean().optional() }),
+  z.strictObject({ status: z.literal("unavailable"), evidence }),
 ]);
 export type StoredSnap = z.infer<typeof snap>;
 const model = approximate.extend({ precisionMs: z.literal(1000) });
@@ -59,6 +74,8 @@ const timesV3Schema = timesV2Schema.extend({
     if (e.time.clock !== run.fileClock || !!e.timeline !== !!run.timeline ||
         (measured && (measured.target.clock !== run.fileClock || !!measured.timeline !== !!run.timeline ||
           (measured.timeline && measured.timeline.precisionMs !== measured.target.precisionMs) ||
+          (measured.evidence?.basis !== "sound-and-word" && ![50, 200, 300].includes(measured.target.precisionMs)) ||
+          (measured.evidence && measured.evidence.precisionMs !== measured.target.precisionMs) ||
           measured.gapMs < run.snapSettings.gapMs || Math.abs(measured.shiftMs) > run.snapSettings.windowMs))) {
       ctx.addIssue({ code: "custom", path: ["entries", i], message: "Reading disagrees with run clock or snap settings." });
     }

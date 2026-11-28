@@ -38,11 +38,24 @@
         "type": "object",
         "required": ["status"],
         "properties": {
-          "status": {"type": "string", "examples": ["snapped", "ambiguous", "no-boundary", "unavailable"]},
+          "status": {"type": "string", "enum": ["snapped", "ambiguous", "no-boundary", "unavailable", "word-preferred"]},
           "alternativesMs": {"type": "array", "items": {"type": "integer"}},
           "floorDbfs": {"type": "number"},
           "speechAboveFloorDb": {"type": "number"},
           "noisy": {"type": "boolean"},
+          "evidence": {
+            "type": "object", "additionalProperties": false,
+            "required": ["basis", "text", "precisionMs", "wordPass", "wordState"],
+            "properties": {
+              "basis": {"enum": ["sound-alone", "sound-and-word", "word-alone", "none"]},
+              "text": {"enum": ["sound alone", "sound alone, noisy", "sound agrees with word", "word alone, sound disagrees", "word alone, no sound boundary", "no sound boundary, no usable word", "ambiguous", "unavailable"]},
+              "precisionMs": {"type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
+              "wordPass": {"type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
+              "wordState": {"enum": ["absent", "ineligible", "agrees", "disagrees", "sound-missing"]},
+              "wordClaim": {"type": "object", "required": ["at", "by", "basis", "pass", "precisionMs", "unit", "clock", "origin"],
+                "properties": {"basis": {"const": "word"}, "clock": {"const": "source"}, "origin": {"const": "model"}}}
+            }
+          },
           "shiftMs": {"type": "integer"},
           "gapMs": {"type": "integer"},
           "target": {
@@ -51,7 +64,7 @@
               "clock": {"enum": ["source", "reel"]},
               "seconds": {"type": "string"},
               "gridMs": {"const": 10},
-              "precisionMs": {"enum": [50, 200, 300]},
+              "precisionMs": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
               "origin": {"const": "audio-envelope"}
             },
             "required": ["clock", "seconds", "gridMs", "precisionMs", "origin"]
@@ -59,9 +72,13 @@
           "gapLowerBound": {"const": true}
         },
         "if": {"properties": {"status": {"const": "snapped"}}},
-        "then": {"required": ["status", "alternativesMs", "shiftMs", "gapMs", "target"]},
+        "then": {
+          "required": ["status", "alternativesMs", "shiftMs", "gapMs", "target"],
+          "if": {"required": ["evidence"], "properties": {"evidence": {"properties": {"basis": {"const": "sound-and-word"}}}}},
+          "else": {"properties": {"target": {"properties": {"precisionMs": {"enum": [50, 200, 300]}}}}}
+        },
         "else": {
-          "if": {"properties": {"status": {"enum": ["ambiguous", "no-boundary"]}}},
+          "if": {"properties": {"status": {"enum": ["ambiguous", "no-boundary", "word-preferred"]}}},
           "then": {"required": ["alternativesMs"]}
         }
       }
