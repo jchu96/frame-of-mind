@@ -121,7 +121,7 @@ export function checkDirectUpload(plan: EnginePlan, bytes: number | undefined, a
   if (!usesTwelveLabs(plan)) return;
   let message: string | undefined;
   if (bytes === undefined) message = "Twelve Labs requires local recording bytes.";
-  else if (bytes > DIRECT_UPLOAD_BYTES && forbidMultipart) message = directUploadHint;
+  else if (bytes > DIRECT_UPLOAD_BYTES && forbidMultipart && !Object.hasOwn(fetch,"inMemoryAssetRequest")) message = directUploadHint;
   else if (bytes > MULTIPART_UPLOAD_BYTES) message = "Twelve Labs multipart uploads accept up to 10 GiB. Select a shorter time range.";
   else if (selection?.soundOnly) message = soundOnlyHint;
   else if (selection) {
