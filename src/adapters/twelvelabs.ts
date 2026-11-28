@@ -3,7 +3,7 @@ import { openAsBlob } from "node:fs";
 import { z } from "zod";
 import { ContractError, type FaultCode } from "../domain/contract-error.js";
 import { readCandidates, recordingIdentity, type Candidate } from "../domain/candidates.js";
-import { DIRECT_UPLOAD_BYTES, directUploadHint, libraryPolicy, PEGASUS_MODEL, type EngineReason } from "../domain/engine-plan.js";
+import { DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, directUploadHint, libraryPolicy, PEGASUS_MODEL, type EngineReason } from "../domain/engine-plan.js";
 import { claimSentence, escapeEvidence } from "../domain/grader-claim.js";
 import { analysisDetailSchema, placedDetailSchema, timestampSchema } from "../domain/schemas.js";
 import type { AnalysisRecipe, IndexedMoment } from "../domain/types.js";
@@ -16,6 +16,7 @@ import { mediaRequestStarted } from "../lib/media-transfer.js";
 import { timestampToSeconds, secondsToTimestamp } from "../lib/time.js";
 import type { AnalysisEnginePorts, RecordingEngine } from "../services/analyze.js";
 import { toGeminiProviderSchema, type GeminiProviderSchema } from "./gemini-schema.js";
+import { prepareMultipart } from "./twelvelabs-multipart.js";
 import { ScratchReceipts } from "./twelvelabs-receipts.js";
 
 const apiResponse = z.object({
@@ -28,7 +29,7 @@ type Phase = "index"|"upload"|"propose"|"grade";
 const codes:Record<EngineReason,FaultCode> = {
   "index-timeout":"PROVIDER_UNREACHABLE",network:"PROVIDER_UNREACHABLE","request-timeout":"PROVIDER_UNREACHABLE",
   quota:"PROVIDER_LIMIT","media-limit":"PROVIDER_LIMIT","rate-limit":"RATE_LIMITED","invalid-reply":"PROVIDER_REFUSED",
-  "key-refused":"KEY_REFUSED","local-media-unavailable":"CAPABILITY_MISSING","receipts-unreadable":"CAPABILITY_MISSING",
+  "storage-address":"PROVIDER_REFUSED","storage-host-refused":"PROVIDER_REFUSED","key-refused":"KEY_REFUSED","local-media-unavailable":"CAPABILITY_MISSING","receipts-unreadable":"CAPABILITY_MISSING",
 };
 function fault(phase:Phase,reason:EngineReason,message = "Twelve Labs request failed.") {
   return new ContractError(codes[reason],message,{engine:"twelvelabs",phase,reason});
@@ -48,7 +49,7 @@ type TwelveRequestOptions = {retries?:number;allowMissing?:boolean;onReply?:()=>
 
 export async function checkedTwelveRequest(request:Transport, sleep:(ms:number)=>Promise<void>, signal:AbortSignal|undefined, phase:Phase,path:string,init:RequestInit = {}, refuseCreation?: ()=>Promise<void>, options:TwelveRequestOptions = {}):Promise<Response> {
   let response:Response;
-  try { response = await request(path,{...init, signal}); }
+  try { response = await request(path,{...init,signal:init.signal ?? signal}); }
   catch (e) {
     signal?.throwIfAborted();
     throw fault(phase,(e as Error)?.name === "TimeoutError" ? "request-timeout" : "network");
@@ -179,6 +180,8 @@ function omitBlankGradeFields(value: unknown, schema: GeminiProviderSchema): voi
 
 export class TwelveLabs implements RecordingEngine {
   private asset?:Promise<string>;
+  private libraryMultipartKeys?:readonly string[];
+  private multipart?:()=>Promise<string>;
   partial = false;
   readonly indexWait:{limitSeconds:number;elapsedMs:number};
   constructor(private readonly request:Transport, readonly receipts:ScratchReceipts, private readonly recording:TwelveRecording,
@@ -192,6 +195,10 @@ export class TwelveLabs implements RecordingEngine {
   private async raw(phase:Phase,path:string,init:RequestInit = {}, creation?:CopyReceipt, options:TwelveRequestOptions = {}):Promise<Response> {
     return checkedTwelveRequest(this.request,this.sleep,this.signal,phase,path,init,
       creation ? ()=>this.receipts.refused(creation) : undefined,options);
+  }
+  private async data(phase:Phase,path:string,init:RequestInit={},creation?:CopyReceipt) {
+    const response = await this.raw(phase,path,init,creation);
+    try { return await response.json(); } catch { throw fault(phase,"invalid-reply"); }
   }
   private async json(phase:Phase,path:string,init:RequestInit={},creation?:CopyReceipt,onReply?:()=>void) {
     const response = await this.raw(phase,path,init,creation,{onReply});
@@ -222,10 +229,10 @@ export class TwelveLabs implements RecordingEngine {
     const r=this.recording;
     return {recordingSha256:r.sha,sentSha256:r.sentSha,sentSpan:[String(r.clock.from),String(r.clock.observedEnd ?? r.clock.to)] as [string,string]};
   }
-  private async upload(kept?:CopyReceipt) {
+  private async verifiedBlob(limit:number) {
     const r = this.recording;
     const blob = await openAsBlob(r.path,{type:r.mime});
-    if (blob.size > DIRECT_UPLOAD_BYTES) throw fault("upload","media-limit",directUploadHint);
+    if (blob.size > limit) throw fault("upload","media-limit",directUploadHint);
     if (blob.size !== r.bytes) throw new ContractError("INVALID_INPUT","The selected recording changed before upload.");
     const digest = createHash("sha256");
     const reader = blob.stream().getReader();
@@ -238,9 +245,42 @@ export class TwelveLabs implements RecordingEngine {
       }
     } finally { reader.releaseLock(); }
     if (digest.digest("hex") !== r.sentSha) throw new ContractError("INVALID_INPUT","The selected recording changed before upload.");
+    return blob;
+  }
+  private filename() {
+    return "recording."+({ "video/mp4":"mp4","video/webm":"webm","video/quicktime":"mov","audio/wav":"wav","audio/mpeg":"mp3","audio/flac":"flac"}[this.recording.mime] ?? "video");
+  }
+  async prepareLargeUpload(keys:readonly string[]) {
+    if (this.library) {
+      this.libraryMultipartKeys = keys;
+      await this.ensureLibrary();
+      return;
+    }
+    const blob = await this.verifiedBlob(MULTIPART_UPLOAD_BYTES);
+    const receipt = await this.receipts.intent(this.source(),"upload");
+    this.multipart = await this.multipartTransfer(blob,receipt,keys);
+  }
+  private async multipartTransfer(blob:Blob,receipt:CopyReceipt,keys:readonly string[]) {
+    const transfer = await prepareMultipart(blob,this.filename(),receipt,this.receipts,
+      (path,init,creation)=>this.data("upload",path,init,creation),this.tell,keys,this.now,this.signal);
+    return async()=>{
+      const id = await transfer();
+      this.recordUpload();
+      await this.ready("/assets/"+id,"index",id,receipt.operationId);
+      return id;
+    };
+  }
+  private async upload(kept?:CopyReceipt) {
+    if (this.multipart) return this.multipart();
+    if (kept && this.libraryMultipartKeys) {
+      const blob = await this.verifiedBlob(MULTIPART_UPLOAD_BYTES);
+      const transfer = await this.multipartTransfer(blob,kept,this.libraryMultipartKeys);
+      return transfer();
+    }
+    const blob = await this.verifiedBlob(DIRECT_UPLOAD_BYTES);
     const receipt = kept ?? await this.receipts.intent(this.source(),"upload");
     const form = new FormData();
-    form.set("method","direct"); form.set("file",blob,"recording."+({ "video/mp4":"mp4","video/webm":"webm","video/quicktime":"mov","audio/wav":"wav","audio/mpeg":"mp3","audio/flac":"flac"}[r.mime] ?? "video"));
+    form.set("method","direct"); form.set("file",blob,this.filename());
     form.set("enable_hls","false"); form.set("enable_thumbnail","false");
     form.set("user_metadata",JSON.stringify({operationId:receipt.operationId}));
     mediaRequestStarted();
@@ -285,6 +325,8 @@ export class TwelveLabs implements RecordingEngine {
       try {
         if (existing) {
           await this.tell("Resuming "+row.receiptId+".");
+          if (row.reason==="multipart-unfinished" || (row.step==="upload-intent" && row.reason==="creation-unknown"))
+            throw invalidLibraryReply();
           let lookupError:unknown;
           const verifiedIndex = await inspectResources(row,async path=>{
             try { return await this.raw("index",path,{},undefined,{allowMissing:true}); }

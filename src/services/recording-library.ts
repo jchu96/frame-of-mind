@@ -2,11 +2,11 @@ import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { ContractError } from "../domain/contract-error.js";
-import { DIRECT_UPLOAD_BYTES, libraryLimitHint, libraryPolicy } from "../domain/engine-plan.js";
+import { DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, libraryLimitHint, libraryPolicy, multipartDisclosure } from "../domain/engine-plan.js";
 import type { CopyReceipt } from "../domain/engine-receipts.js";
 import { inspectResources, removeKept } from "../adapters/library-resources.js";
 import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
-import { readScratchReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
+import { pendingMultipartCount, readScratchReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
 import { createRunId, mimeForPath, sha256File } from "../lib/files.js";
 import { withMediaTransfer } from "../lib/media-transfer.js";
 import { withSourceRecording } from "./source-recording.js";
@@ -30,17 +30,28 @@ export class RecordingLibrary {
     const records = ledger.records.map(r=>r.receipt).filter(r=>r.retention==="keep" && r.accountScope===catalog.accountScope);
     return {catalog,request:twelveTransport(this.deps.key),records};
   }
-  add(name:string,files:string[]) {
+  add(name:string,files:string[],forbidMultipart=false) {
     return withMediaTransfer(async()=>{
       const {request,catalog,records} = await this.account(true);
       const expiries = [...new Set(records.flatMap(r=>r.library===name && r.state!=="deleted" && r.indexExpiresAt ? [r.indexExpiresAt] : []))].sort();
       await this.deps.tell("With --library "+name+", what this run adds "+libraryPolicy+(expiries.length ? " ("+expiries.join(", ")+")" : "")+
         ". Twelve Labs receives the recording, checks the index and polls the queue. Gemini receives nothing.");
+      if (!forbidMultipart) {
+        for (const path of files) {
+          const size = await stat(path).then(info=>info.size,()=>0);
+          if (size>DIRECT_UPLOAD_BYTES && size<=MULTIPART_UPLOAD_BYTES) {
+            await this.deps.tell(multipartDisclosure);
+            break;
+          }
+        }
+      }
       const entries:CopyReceipt[] = [];
       for (const path of files) {
         try {
           const bytes = (await stat(path)).size;
-          if (bytes>DIRECT_UPLOAD_BYTES) throw new ContractError("PROVIDER_LIMIT",libraryLimitHint,{engine:"twelvelabs",reason:"media-limit"});
+          const multipart = bytes>DIRECT_UPLOAD_BYTES;
+          if (bytes>MULTIPART_UPLOAD_BYTES) throw new ContractError("PROVIDER_LIMIT","Twelve Labs multipart uploads accept up to 10 GiB.",{engine:"twelvelabs",reason:"media-limit"});
+          if (multipart && forbidMultipart) throw new ContractError("PROVIDER_LIMIT",libraryLimitHint,{engine:"twelvelabs",reason:"media-limit"});
           const sha = await sha256File(path);
           const receipt = await (this.deps.withSourceRecording ?? withSourceRecording)(resolve(path),{},"analysis",()=>{},async(file,clock,_audio,picture)=>{
             const duration = clock.observedEnd===undefined ? undefined : clock.elapsed(clock.observedEnd-clock.from);
@@ -50,6 +61,7 @@ export class RecordingLibrary {
               throw new ContractError("PROVIDER_LIMIT","Recording outside Marengo input limits.",{engine:"twelvelabs",reason:"media-limit"});
             const service = new TwelveLabs(request,catalog,{path:file,originalPath:resolve(path),sha,sentSha:sha,bytes,mime:mimeForPath(path),duration,clock},
               "flat",this.deps.indexWaitSeconds,this.now,this.deps.sleep ?? (ms=>new Promise(done=>setTimeout(done,ms))),this.deps.tell,()=>{},undefined,name);
+            if (multipart) await service.prepareLargeUpload([this.deps.key!]);
             return service.ensureLibrary();
           });
           entries.push(receipt);
@@ -64,12 +76,13 @@ export class RecordingLibrary {
   async list(local:boolean) {
     const ledger = await readScratchReceipts(this.deps.receiptDirectory);
     if (!ledger.readable) throw unreadable();
-    if (local) return {lastKnown:true,retention:libraryPolicy,entries:ledger.records.map(row=>row.receipt).filter(r=>r.retention==="keep")};
+    if (local) return {lastKnown:true,pendingMultipart:pendingMultipartCount(ledger.records),retention:libraryPolicy,entries:ledger.records.map(row=>row.receipt).filter(r=>r.retention==="keep")};
     const {catalog,request,records} = await this.account();
     const entries:CopyReceipt[]=[];
     for (const name of new Set(records.filter(r=>r.state!=="deleted").map(r=>r.library!))) {
       await catalog.withLibrary(name,async rows=>{
         for (const row of rows) {
+          if (row.reason==="multipart-unfinished") { entries.push(row); continue; }
           try { await inspectResources(row,request,this.now()); }
           catch { row.reason="identity-unconfirmed"; }
           if (row.step!=="delete" && row.state!=="unconfirmed") row.state = row.entryState==="ready" && row.sourceState==="present" ? "kept" : "pending";
@@ -78,7 +91,7 @@ export class RecordingLibrary {
         }
       });
     }
-    return {lastKnown:false,retention:libraryPolicy,entries};
+    return {lastKnown:false,pendingMultipart:pendingMultipartCount(ledger.records,catalog.accountScope),retention:libraryPolicy,entries};
   }
   async delete(id:string) {
     const {catalog,request,records} = await this.account();
@@ -88,6 +101,7 @@ export class RecordingLibrary {
     return catalog.withLibrary(record.library!,async rows=>{
       const row=rows.find(r=>r.receiptId===id);
       if (!row) throw new ContractError("NOT_FOUND","Library receipt is no longer active.");
+      if (row.reason==="multipart-unfinished") return row;
       row.step="delete";
       row.state="pending";
       await catalog.write(row,false);
