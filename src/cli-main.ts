@@ -1,7 +1,7 @@
 import { libraryName, RecordingLibrary } from "./services/recording-library.js";
 import { evidenceKind } from "./domain/engine-receipts.js";
 import { knownIndexExpiries, readScratchReceipts } from "./adapters/twelvelabs-receipts.js";
-import { decideRoute, routeNotice, type RouteMode, checkDirectUpload, checkReceiptAccess, checkRoles, DIRECT_UPLOAD_BYTES, disclosure, enginePlan, fallbackMessage, usesTwelveLabs } from "./domain/engine-plan.js";
+import { decideRoute, routePreference, routeNotice, type RouteMode, checkDirectUpload, checkReceiptAccess, checkRoles, DIRECT_UPLOAD_BYTES, disclosure, enginePlan, fallbackMessage, usesTwelveLabs } from "./domain/engine-plan.js";
 import { rangeFields } from "./domain/range-fields.js";
 import { rangeUsage } from "./domain/range-clock.js";
 import { isRanged, withSourceRecording } from "./services/source-recording.js";
@@ -164,7 +164,7 @@ program
     const setting = config.defaultRoute();
     const scan = await readScratchReceipts();
     const previewRoute = (flag?:RouteMode) => {
-      const decision = decideRoute(flag,setting,secondKey);
+      const decision = decideRoute(routePreference(flag,setting),secondKey);
       const plan = enginePlan({file:false,model:applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL,
         retention:resolveRetention({},applicationSetting("FRAME_OF_MIND_UPLOAD_RETENTION")),available:key.present,
         routeDecision:decision,preview:true});
@@ -408,13 +408,13 @@ program
         checkRoles(flags,flags.candidates !== undefined,loaded.recipe.engines);
         const proposer = flags.candidates ? "file" : flags.proposer ?? loaded.recipe.engines?.proposer;
         const grader = flags.grader ?? loaded.recipe.engines?.grader;
+        const preference = routePreference(flags.route,config.defaultRoute(),flags,loaded.recipe.engines,!!flags.candidates);
         const gemini = config.keyReport();
-        const twelve = config.keyReport("twelvelabs");
-        const decision = decideRoute(flags.route,config.defaultRoute(),
-          {present:twelve.present,onPurpose:twelve.source === "command"},flags,loaded.recipe.engines,!!flags.candidates);
         if (!flags.dryRun && gemini.source === "command" && (grader === "gemini" || proposer === "gemini" || (!grader && gemini.present))) {
           await config.providerKey();
         }
+        const twelve = config.keyReport("twelvelabs");
+        const decision = decideRoute(preference,{present:twelve.present,onPurpose:twelve.source === "command"});
         if (!flags.dryRun && decision.includeSecond && twelve.source === "command" && (proposer === "twelvelabs" || grader === "twelvelabs" || (!proposer && twelve.present))) {
           await config.providerKey("twelvelabs");
         }
