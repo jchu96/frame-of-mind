@@ -10,6 +10,7 @@ export type WordContext = {
   searchClaims?: ProposalEdges;
   clock: RangeClock;
   width?: number;
+  searchFromWord?: () => { result: Extract<SnapResult, {status:"snapped"}>; ms: number } | undefined;
 };
 
 export function describeSnapEvidence(evidence: SnapEvidence) {
@@ -55,16 +56,23 @@ export function compareWord(result: SnapResult, edge: Edge, soundMs: number | un
   });
   if (!word) return unused();
 
-  if (result.status === "snapped" && soundMs !== undefined) {
-    const delta = BigInt(soundMs) * divisor - BigInt(word.at) * scale;
+  const isLatest = latest.pass === word.pass && latest.basis === "word" && latest.at === word.at &&
+    latest.precisionMs === word.precisionMs && latest.by.engine === word.by.engine && latest.by.model === word.by.model;
+  const guided = isLatest && result.status === "no-boundary" ? context.searchFromWord?.() : undefined;
+  const measurement = guided?.result ?? result;
+  const measuredMs = guided?.ms ?? soundMs;
+  if (measurement.status === "snapped" && measuredMs !== undefined) {
+    const delta = BigInt(measuredMs) * divisor - BigInt(word.at) * scale;
     const [lower, upper] = edge === "start" ? [-150n, 150n] as const : [-120n, 80n] as const;
     if (delta >= lower * divisor && delta <= upper * divisor) {
-      const precisionMs = result.noisy ? Math.max(result.target.precisionMs, word.precisionMs) : result.target.precisionMs;
-      return { ...result, target: { ...result.target, precisionMs }, evidence: {
+      let precisionMs = measurement.target.precisionMs;
+      if (guided || measurement.noisy) precisionMs = Math.max(precisionMs, word.precisionMs);
+      if (guided && !measurement.noisy) precisionMs = Math.max(precisionMs, edge === "start" ? 100 : 150);
+      return { ...measurement, target: { ...measurement.target, precisionMs }, evidence: {
         basis: "sound-and-word", text: "sound agrees with word", wordState: "agrees", precisionMs, wordPass: word.pass,
       }};
     }
-    if (!result.noisy) {
+    if (result.status === "snapped" && !result.noisy) {
       return { ...result, evidence: {
         basis: "sound-alone", text: "sound alone, word disagrees", wordState: "disagrees",
         precisionMs: result.target.precisionMs, wordPass: word.pass, wordClaim: proposalClaim(context.owner!, clock, edge, word),
@@ -72,8 +80,7 @@ export function compareWord(result: SnapResult, edge: Edge, soundMs: number | un
     }
   }
 
-  if (latest.pass !== word.pass || latest.basis !== "word" || latest.at !== word.at ||
-      latest.precisionMs !== word.precisionMs || latest.by.engine !== word.by.engine || latest.by.model !== word.by.model) {
+  if (!isLatest) {
     return { ...result, evidence: { ...soundEvidence(result, "ineligible"), wordPass: word.pass } };
   }
   const evidence: SnapEvidence = {

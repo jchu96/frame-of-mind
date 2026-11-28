@@ -2,7 +2,8 @@ import { OptionError } from "./contract-error.js";
 import { exactSeconds, fromMilliseconds } from "exact-time";
 import type { RangeClock } from "./range-clock.js";
 import type { Candidate } from "./candidates.js";
-import type { ProposalEdges } from "./proposal-edges.js";
+import { measurementSearch, type ProposalEdges } from "./proposal-edges.js";
+import { boundMillis, sourceBound } from "./source-bound.js";
 import { compareWord, soundEvidence } from "./word-snap.js";
 import type { SnapEvidence } from "./times.js";
 import type { FileClock } from "./clock.js";
@@ -213,6 +214,7 @@ export function selectEdge(edges: Boundaries | undefined, edge: Edge, atMs: numb
 }
 
 type Range = Record<Edge, number>;
+type SearchWindow = NonNullable<ReturnType<typeof measurementSearch>>;
 type WordItem = { proposal?: Candidate; proposalMembers?: Candidate[]; candidate: { proposalEdges?: ProposalEdges } };
 type ExactRange = Record<Edge, bigint>;
 
@@ -261,7 +263,8 @@ function rollbackConflicts(records: Record<Edge, SnapResult>[], ranges: ExactRan
     if (changed) continue;
     for (const i of conflicts) for (const edge of ["start", "end"] as const) {
       const result = records[i]![edge];
-      if (result.status !== "snapped" || (beforeWords && !result.noisy)) continue;
+      const first = beforeWords?.[i]?.[edge];
+      if (result.status !== "snapped" || (first?.status === "snapped" && !first.noisy)) continue;
       records[i]![edge] = { status: "ambiguous", alternativesMs: [...result.alternativesMs, requests[i]![edge] + result.shiftMs].sort((a, b) => a - b) };
       changed = true;
     }
@@ -270,15 +273,18 @@ function rollbackConflicts(records: Record<Edge, SnapResult>[], ranges: ExactRan
 }
 
 export function proposeRecords(ranges: Range[], edges: Boundaries | undefined, clock: FileClock, settings: SnapSettings,
-  windows?: readonly Record<Edge, {width:number; minMs:number; maxMs:number} | undefined>[],
+  windows?: readonly Record<Edge, SearchWindow | undefined>[],
   words?: { clock: RangeClock; items: readonly WordItem[]; searchClaims?: readonly ProposalEdges[] }): SnapRun {
+  function inWindow(edge: Edge, atMs: number, search: SearchWindow, mate?: number) {
+    const within = edges && {...edges, [edge]:edges[edge].filter(e => e.ms >= search.minMs && e.ms <= search.maxMs)};
+    return selectEdge(within, edge, atMs, clock, {...settings,windowMs:search.width}, mate);
+  }
   function select(r: Range, i: number, edge: Edge): SnapResult {
     const mate = r[edge === "start" ? "end" : "start"];
     if (!windows) return selectEdge(edges, edge, r[edge], clock, settings, mate);
     const search = windows[i]?.[edge];
     if (!search) return {status:"unavailable"};
-    const within = edges && {...edges, [edge]:edges[edge].filter(e => e.ms >= search.minMs && e.ms <= search.maxMs)};
-    return selectEdge(within, edge, r[edge], clock, {...settings,windowMs:search.width}, mate);
+    return inWindow(edge, r[edge], search, mate);
   }
   const records = ranges.map((r,i) => ({
     start: select(r,i,"start"),
@@ -289,22 +295,38 @@ export function proposeRecords(ranges: Range[], edges: Boundaries | undefined, c
     const {clock} = words;
     const divisor = BigInt(clock.grid.rate.num);
     const scale = 1000n * BigInt(clock.grid.rate.den);
+    // Each measured shift is relative to the request that found the boundary.
+    const requests = ranges.map(range => ({...range}));
     const compare = (i: number, edge: Edge) => {
       const item = words.items[i]!;
       const owner = item.proposalMembers?.length
         ? (edge === "start" ? item.proposalMembers[0] : item.proposalMembers.at(-1)) : item.proposal;
       const result = records[i]![edge];
       const ms = result.status === "snapped" ? ranges[i]![edge] + result.shiftMs : undefined;
-      return compareWord(result, edge, ms, { owner, claims: item.candidate.proposalEdges!, searchClaims: words.searchClaims?.[i], clock, width: windows?.[i]?.[edge]?.width });
+      const claims = item.candidate.proposalEdges!;
+      return compareWord(result, edge, ms, {
+        owner, claims, searchClaims: words.searchClaims?.[i], clock, width: windows?.[i]?.[edge]?.width,
+        searchFromWord() {
+          const search = measurementSearch(claims, edge, clock, settings.windowMs);
+          if (!search) return;
+          const center = boundMillis(sourceBound(clock, BigInt(claims[edge].at)), edge === "end");
+          const found = inWindow(edge, center, search);
+          if (found.status !== "snapped") return;
+          requests[i]![edge] = center;
+          return {ms:center + found.shiftMs, result:found};
+        },
+      });
     };
     const beforeWords = records.map(r => ({...r}));
     for (const [i, record] of records.entries()) {
       record.start = compare(i, "start");
       record.end = compare(i, "end");
     }
-    // Restoring a native claim can conflict with a neighbor that moved in the same direction.
+    // A restored native claim or a word-guided measurement can cross a mate or neighbor.
     // Use the exact claims here, including fractions of a millisecond at a touching cut.
-    if (records.some(r => [r.start, r.end].some(s => s.evidence?.basis === "word-alone"))) {
+    if (records.some((r,i) => (["start", "end"] as const).some(edge =>
+      r[edge].evidence?.basis === "word-alone" ||
+      (r[edge].status === "snapped" && beforeWords[i]![edge].status === "no-boundary")))) {
       const native = words.items.map(({candidate}) => {
         const claims = candidate.proposalEdges!;
         const index = (edge: Edge) => {
@@ -313,7 +335,7 @@ export function proposeRecords(ranges: Range[], edges: Boundaries | undefined, c
         };
         return { start: index("start") * scale, end: index("end") * scale };
       });
-      rollbackConflicts(records, native, ms => BigInt(ms) * divisor, ranges, beforeWords);
+      rollbackConflicts(records, native, ms => BigInt(ms) * divisor, requests, beforeWords);
     }
     for (const [i, record] of records.entries()) for (const edge of ["start", "end"] as const) {
       if (!record[edge].evidence) record[edge] = compare(i, edge);
