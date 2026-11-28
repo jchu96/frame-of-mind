@@ -152,6 +152,7 @@ export function disclosure(plan: EnginePlan, segments?: import("./segment-defini
   if (!route) return ["No engine key is configured."];
   const lines:string[] = [];
   if (plan.retention.twelvelabs==="keep") lines.push("What this run adds to the named library "+libraryPolicy+(expiries.length ? " ("+expiries.join(", ")+")" : "")+". Twelve Labs checks the index and stored assets, uploads missing media and polls indexing.");
+  if (plan.retention.twelvelabs==="keep" && route.proposer.engine==="gemini") lines.push("When enabled, Gemini may also receive calibration media and selected audio for transcription.");
   if (route.proposer.model==="marengo3.0") lines.push("Marengo receives the operator’s search phrases and searches the selected recording.");
   if (tighten && route.proposer.model==="marengo3.0") lines.push("Optional search-hit tightening calls Twelve Labs "+PEGASUS_MODEL+" on the existing asset.");
   if (route.grader.engine === "gemini" && route.proposer.engine !== "twelvelabs") {

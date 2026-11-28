@@ -649,7 +649,7 @@ export class AnalysisOrchestrator {
       async function measured<T>(role:"proposer"|"grader",window:NonNullable<EngineCall["inferenceWindow"]>,work:()=>Promise<T>,candidateIndex?:number) {
         const actor = plan.used![role];
         const entry:EngineCall = {role,engine:actor.engine as EngineCall["engine"],model:actor.model!,
-          material:role === "proposer" ? "selected recording and proposal instruction" : "selected recording, grading window and scoped evidence",
+          material:role === "proposer" ? actor.model==="marengo3.0" ? "operator phrases and indexed asset" : "selected recording and proposal instruction" : "selected recording, grading window and scoped evidence",
           sentExtent:[0,duration ?? null],inferenceWindow:window,utc:now(),bytes:recordingSizeBytes,state:"attempted",result:"failed"};
         if (candidateIndex === undefined) preGradeCalls.push(entry);
         else gradeCallsByCandidate[candidateIndex] = entry;

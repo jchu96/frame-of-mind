@@ -454,6 +454,8 @@ it("named-library-resume verifies a pending entry without repeating either creat
   const before = f.account.requests.length;
   f.account.indexing = false;
   const resumed = await f.run(searchRun);
+  expect(f.account.creates).toHaveLength(1);
+  expect(f.account.entryCreates).toHaveLength(1);
   expect(resumed.manifest.library).toContainEqual(expect.objectContaining({
     assetId:entry!.asset_id,indexedAssetId:entry!._id,state:"kept",owned:false,
   }));
@@ -461,8 +463,6 @@ it("named-library-resume verifies a pending entry without repeating either creat
   const paths = f.account.requests.slice(before).filter(r=>r.method==="GET").map(r=>r.path);
   expect(paths).toContain("/assets/"+entry!.asset_id);
   expect(paths).toContain("/indexes/"+entry!.index_id+"/indexed-assets/"+entry!._id);
-  expect(f.account.creates).toHaveLength(1);
-  expect(f.account.entryCreates).toHaveLength(1);
 });
 
 it("owned-delete-library limits deletion to the named receipt and confirms both absences",async()=>{
@@ -491,6 +491,10 @@ it("owned-delete-library limits deletion to the named receipt and confirms both 
   f.account.linked = true;
   expect(await library.delete(receipt!.receiptId)).toMatchObject({state:"pending",assetId:entry.asset_id});
   f.account.linked = false;
+  f.account.sourceStillVisible = true;
+  const outstanding = await library.delete(receipt!.receiptId);
+  expect([outstanding.state,outstanding.reason]).toEqual(["pending","unconfirmed-deletion"]);
+  f.account.sourceStillVisible = false;
   expect(await library.delete(receipt!.receiptId)).toMatchObject({state:"deleted",receiptId:receipt!.receiptId});
   const deletes = f.account.requests.slice(before).filter(r=>r.method==="DELETE");
   expect([...new Set(deletes.map(r=>r.path))]).toEqual([entryPath,assetPath]);
@@ -525,6 +529,8 @@ it("catalog-path-private keeps the recording name in the private catalog and cal
     const stored = JSON.parse(file.body);
     if (stored.receipt) expect(JSON.stringify(stored.receipt)).not.toContain(marker);
   }
+  const local = await library.list(true);
+  expect(JSON.stringify(local)).not.toContain(marker);
   const surfaces = [added,run.manifest,run.analysis,details,error.message,f.events,f.account.requests,f.geminiRequests,publicFiles];
   expect(JSON.stringify(surfaces)).not.toContain(marker);
 });
@@ -532,6 +538,11 @@ it("catalog-path-private keeps the recording name in the private catalog and cal
 it("hit-text-isolation drops transcriptions from valid and malformed search results",async()=>{
   const f = await fixture();
   const marker = "SPOKEN_FIXTURE_MARKER";
+  const {parseSearchPage}=await import("../src/adapters/twelvelabs-search.js");
+  for (const rank of [1,null]) {
+    const page=parseSearchPage(JSON.stringify({data:[{video_id:"f".repeat(24),rank,start:4,end:13,transcription:marker}]}));
+    expect(JSON.stringify(page.rows)).not.toContain(marker);
+  }
   const run = await f.run(searchRun);
   expect(run.analysis.items[0]?.proposal).toMatchObject({reason:"opening (rank 1)",searchPhrase:"opening"});
   f.account.searchRows = video_id=>[{video_id,rank:marker,start:4,end:13,transcription:marker}];

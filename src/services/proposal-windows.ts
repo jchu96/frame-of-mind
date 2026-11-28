@@ -38,8 +38,9 @@ export function placementWindow(row: Candidate, clock: RangeClock, members?: rea
   const upper = Math.min(Number(clock.observedEnd ?? BigInt(Number.MAX_SAFE_INTEGER)), row.end + (last.end - last.start));
   if (upper <= lower) return;
   const {num, den} = clock.grid.rate;
-  const instruction = `Place the observed moment on the source clock using integer ${clock.grid.unit}. Recording second zero of the supplied file is count ${clock.from}, at ${num}/${den} counts per second. Return placement with ${lower} <= start < end <= ${upper}, or null when no such moment is visible or audible.`;
-  return {lower, upper, start:clock.elapsed(BigInt(lower)-clock.from), end:clock.elapsed(BigInt(upper)-clock.from), instruction};
+  const sourceClock = `Use integer source ${clock.grid.unit}. At second zero of the supplied file the source count is ${clock.from}. The rate is ${num}/${den} counts per second. The allowed counts are ${lower} through ${upper}.`;
+  const instruction = sourceClock+" Return placement with start < end, or null when the window contains no matching moment.";
+  return {lower,upper,start:clock.elapsed(BigInt(lower)-clock.from),end:clock.elapsed(BigInt(upper)-clock.from),sourceClock,instruction};
 }
 
 export type PlacementWindow = NonNullable<ReturnType<typeof placementWindow>>;

@@ -19,7 +19,7 @@ function decimal(value:unknown):Decimal {
   if (Math.abs(places)>100) throw invalidSearchReply();
   return {units:BigInt(match[1]+(match[2] ?? ""))*10n**BigInt(Math.max(0,-places)),divisor:10n**BigInt(Math.max(0,places))};
 }
-function pageFrom(text:string) {
+export function parseSearchPage(text:string) {
   try {
     // Project clip objects during parsing. Only the native numeric tokens for
     // start and end, the indexed video ID and rank cross this boundary.
@@ -54,7 +54,7 @@ export class LibrarySearch {
       let response=await args.request("/search",{method:"POST",body:form});
       const seen=new Set<string>();
       for (;;) {
-        const page=pageFrom(await response.text());
+        const page=parseSearchPage(await response.text());
         for (const value of page.rows) {
           const result=++stats.returned;
           if (!value || typeof value!=="object" || !("video_id" in value) || !remoteId.safeParse(value.video_id).success) throw invalidSearchReply();

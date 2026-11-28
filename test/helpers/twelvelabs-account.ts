@@ -20,6 +20,7 @@ export class TwelveLabsAccount {
   }
   lost = false;
   denyDeletion = false;
+  sourceStillVisible = false;
   entityLinked = false;
   storeLinked = false;
   ambiguousPage = false;
@@ -127,7 +128,7 @@ export class TwelveLabsAccount {
         if (this.denyDeletion) return Response.json({}, {status:403});
         if ((this.linked || [...this.entries.values()].some(entry=>entry.asset_id===id)) && new URL(request.url).searchParams.get("force") !== "true")
           return Response.json({code:"asset_has_linked_resources"}, {status:409});
-        this.assets.delete(id);
+        if (!this.sourceStillVisible) this.assets.delete(id);
         return new Response(null, {status:200});
       }
     }
