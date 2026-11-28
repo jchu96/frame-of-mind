@@ -64,7 +64,7 @@ export function compareWord(result: SnapResult, edge: Edge, soundMs: number | un
         basis: "sound-and-word", text: "sound agrees with word", wordState: "agrees", precisionMs, wordPass: word.pass,
       }};
     }
-    if (!result.noisy && word.pass !== latest.pass) {
+    if (!result.noisy) {
       return { ...result, evidence: {
         basis: "sound-alone", text: "sound alone, word disagrees", wordState: "disagrees",
         precisionMs: result.target.precisionMs, wordPass: word.pass, wordClaim: proposalClaim(context.owner!, clock, edge, word),
