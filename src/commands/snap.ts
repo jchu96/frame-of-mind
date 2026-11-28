@@ -3,7 +3,7 @@ import { requireMedia } from "../services/media-capabilities.js";
 import type { Command } from "commander";
 import { parseSecondsMs } from "../domain/clock.js";
 import { classify, describeMeasurement, describeSound, selectEdge, snapSettings } from "../domain/snap.js";
-import { compareWord } from "../domain/word-snap.js";
+import { compareWord, describeSnapEvidence } from "../domain/word-snap.js";
 import { timestampToSeconds } from "../lib/time.js";
 import { decodeSpeechEnvelope } from "../services/audio.js";
 
@@ -51,7 +51,7 @@ export function registerSnap(program: Command) {
         ? ` · alternatives (ms): ${result.alternativesMs.join(", ")}` : "";
       if (flags.json) {
         writeDocument(output);
-      } else process.stdout.write(`${request.clock} ${request.edge} ${request.at} · ${result.status}${reading}${alternatives} · ${result.evidence!.text}\n`);
+      } else process.stdout.write(`${request.clock} ${request.edge} ${request.at} · ${result.status}${reading}${alternatives} · ${describeSnapEvidence(result.evidence)}\n`);
       if (!flags.json && result.status === "unavailable") process.exitCode = 1;
     });
 }

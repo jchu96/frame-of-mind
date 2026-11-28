@@ -11,6 +11,13 @@ export type WordContext = {
   width?: number;
 };
 
+export function describeSnapEvidence(evidence: SnapEvidence) {
+  const {text, wordState, wordClaim, precisionMs, wordPass} = evidence;
+  const pass = wordPass === null ? `word ${wordState}` : `word pass ${wordPass}${wordState === "ineligible" ? " ineligible for placement" : ""}`;
+  const radius = wordClaim ? ` · source ${wordClaim.unit} ${wordClaim.at}, author ±${wordClaim.precisionMs} ms, tool ±${precisionMs} ms` : "";
+  return `${text} · ${pass}${radius}`;
+}
+
 function soundEvidence(result: SnapResult, wordState: "absent" | "ineligible"): SnapEvidence {
   if (result.status === "snapped") return {
     basis: "sound-alone", text: result.noisy ? "sound alone, noisy" : "sound alone",
@@ -24,26 +31,30 @@ function soundEvidence(result: SnapResult, wordState: "absent" | "ineligible"): 
 }
 
 /** soundMs is the selected envelope bin on the original file, before formatting or frame projection. */
-export function compareWord(result: SnapResult, edge: Edge, soundMs: number | undefined, context?: WordContext): SnapResult {
+export function compareWord(result: SnapResult, edge: Edge, soundMs: number | undefined, context?: WordContext): SnapResult & { evidence: SnapEvidence } {
   const chain = context?.owner?.chain ?? [];
-  const word = chain.findLast(p => p.edge === edge && p.basis === "word");
-  const unused = (): SnapResult => ({ ...result, evidence: soundEvidence(result,
+  const unused = () => ({ ...result, evidence: soundEvidence(result,
     chain.some(p => p.edge === edge && p.basis === "word") ? "ineligible" : "absent") });
-  if (!word || !context || context.width === undefined) return unused();
+  if (!context || context.width === undefined || !chain.length) return unused();
 
   const { clock, claims, width } = context;
   const latest = claims[edge];
-  const count = BigInt(word.at);
   const mate = claims[edge === "start" ? "end" : "start"].at;
   const scale = 1000n * BigInt(clock.grid.rate.den);
   const divisor = BigInt(clock.grid.rate.num);
-  const offset = (count - BigInt(latest.at)) * scale;
   const limit = BigInt(width) * divisor;
-  if (count < clock.from || (clock.observedEnd !== undefined && count > clock.observedEnd) ||
-      (edge === "start" ? word.at >= mate : word.at <= mate) || offset < -limit || offset > limit) return unused();
+  const end = clock.observedEnd;
+  const word = chain.findLast(p => {
+    if (p.edge !== edge || p.basis !== "word" || p.by.engine !== (edge === "start" ? "twelvelabs" : "editor")) return false;
+    const count = BigInt(p.at);
+    const offset = (count - BigInt(latest.at)) * scale;
+    return count >= clock.from && (end === undefined || count <= end) &&
+      (edge === "start" ? p.at < mate : p.at > mate) && offset >= -limit && offset <= limit;
+  });
+  if (!word) return unused();
 
   if (result.status === "snapped" && soundMs !== undefined) {
-    const delta = BigInt(soundMs) * divisor - count * scale;
+    const delta = BigInt(soundMs) * divisor - BigInt(word.at) * scale;
     const [lower, upper] = edge === "start" ? [-150n, 150n] as const : [-120n, 80n] as const;
     if (delta >= lower * divisor && delta <= upper * divisor) {
       const precisionMs = Math.max(result.target.precisionMs, word.precisionMs, edge === "start" ? 100 : 150);
@@ -54,7 +65,9 @@ export function compareWord(result: SnapResult, edge: Edge, soundMs: number | un
   }
 
   if (latest.pass !== word.pass || latest.basis !== "word" || latest.at !== word.at ||
-      latest.precisionMs !== word.precisionMs || latest.by.engine !== word.by.engine || latest.by.model !== word.by.model) return unused();
+      latest.precisionMs !== word.precisionMs || latest.by.engine !== word.by.engine || latest.by.model !== word.by.model) {
+    return { ...result, evidence: { ...soundEvidence(result, "ineligible"), wordPass: word.pass } };
+  }
   const evidence: SnapEvidence = {
     basis: "word-alone", wordClaim: latest, wordPass: word.pass,
     precisionMs: Math.max(word.precisionMs, edge === "start" ? 130 : 150),

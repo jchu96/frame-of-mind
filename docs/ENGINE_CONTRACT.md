@@ -57,7 +57,7 @@ A hostile claim can argue for its own acceptance within the window the caller se
 
 ## Hand over words from a host transcript
 
-A host can offer an end from a transcript it already holds. Append a pass to the owning candidate’s chain, for example `{"pass":1,"edge":"end","at":402,"precisionMs":140,"basis":"word","by":{"engine":"editor","model":null}}` on the example’s 25 fps file. The host must establish five things before sending a pass.
+A host can offer an end from a transcript it already holds. For `door-1` above, append `{"pass":2,"edge":"end","at":402,"precisionMs":140,"basis":"word","by":{"engine":"editor","model":null}}` to its chain on the 25 fps file. The host must establish five things before sending a pass.
 
 1. Send an end only where a gap follows the word or the transcript stops. Inside a remark the reported end can be the next word’s start.
 2. Write the time once as a whole count of frames, samples or ticks on the source file’s stated clock. Set the radius to at least the host’s grid plus its measured spread. Passing a time through decimal seconds loses the original count.

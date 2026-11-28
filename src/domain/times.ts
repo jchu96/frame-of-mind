@@ -34,6 +34,17 @@ export const snapEvidenceSchema = z.strictObject({
   precisionMs: z.int().positive().nullable(), wordPass: z.int().positive().nullable(),
   wordState: z.enum(["absent", "ineligible", "agrees", "disagrees", "sound-missing"]),
   wordClaim: claimSchema.optional(),
+}).superRefine((e, ctx) => {
+  if (e.basis === "word-alone") {
+    const claim = e.wordClaim;
+    if (!claim || claim.basis !== "word" || claim.pass !== e.wordPass || e.precisionMs === null ||
+        e.precisionMs < claim.precisionMs || (e.wordState !== "disagrees" && e.wordState !== "sound-missing")) {
+      ctx.addIssue({code:"custom", message:"Word placement must preserve the attributed pass and its precision."});
+    }
+  } else if (e.wordClaim || (e.basis === "none") !== (e.precisionMs === null) ||
+      (e.basis === "sound-and-word" && (e.wordState !== "agrees" || e.wordPass === null))) {
+    ctx.addIssue({code:"custom", message:"Snap evidence disagrees with the source of the position."});
+  }
 });
 export type SnapEvidence = z.infer<typeof snapEvidenceSchema>;
 const evidence = snapEvidenceSchema.optional();
@@ -71,6 +82,17 @@ const timesV3Schema = timesV2Schema.extend({
 }).superRefine((run, ctx) => {
   for (const [i, e] of run.entries.entries()) {
     const measured = "snap" in e && e.snap.status === "snapped" ? e.snap : undefined;
+    const evidence = "snap" in e ? e.snap.evidence : undefined;
+    if ("snap" in e && evidence) {
+      const measuredBasis = evidence.basis === "sound-alone" || evidence.basis === "sound-and-word";
+      const floor = e.pointer.endsWith("/start") ? 100 : 150;
+      if (measuredBasis !== !!measured ||
+          (e.snap.status === "word-preferred" && (evidence.basis !== "word-alone" || evidence.wordState !== "disagrees")) ||
+          (measured && evidence.basis === "sound-and-word" && measured.target.precisionMs < (measured.noisy ? 300 : floor)) ||
+          (measured?.exactTime && measured.exactTime.precisionMs !== measured.target.precisionMs)) {
+        ctx.addIssue({code:"custom", path:["entries", i, "snap"], message:"Evidence disagrees with the measured edge."});
+      }
+    }
     if (e.time.clock !== run.fileClock || !!e.timeline !== !!run.timeline ||
         (measured && (measured.target.clock !== run.fileClock || !!measured.timeline !== !!run.timeline ||
           (measured.timeline && measured.timeline.precisionMs !== measured.target.precisionMs) ||

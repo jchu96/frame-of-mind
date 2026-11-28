@@ -796,7 +796,7 @@ windowed` and `transcript clock unverified`; no offset is rounded.
 
 With `--snap speech`, a candidate chain can supply a first-word start from the second engine or a word end from an editor transcript. Read the evidence on each edge. “Sound alone” keeps the acoustic answer. “Sound agrees with word” keeps the measured time with a radius that covers both sources. The signed trial windows (sound minus word) include −150 through +150 ms for starts and −120 through +80 ms for ends. A latest word can fill a miss or place an edge on disagreement. “Word alone” keeps the author’s radius beside the tool’s wider estimate and has no measured frame. A miss with neither source says “no sound boundary, no usable word”. Standalone snap reports the sound-only result. See [word passes and host duties](docs/ENGINE_CONTRACT.md#hand-over-words-from-a-host-transcript).
 
-All speech-edge measurements and trial figures below and above are from synthetic voices only. No real room has been measured. Check a noisy edge before cutting.
+All speech-edge measurements and trial figures in this section are from synthetic voices only. No real room has been measured. Check a noisy edge before cutting.
 
 A model end can land on the next remark. Add `--snap speech` to search the local
 audio for the earliest end followed by a pause. A start uses the latest onset

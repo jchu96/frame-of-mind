@@ -97,6 +97,16 @@ test("latest-claim-and-old-bundle allows older agreement and preserves the lates
   expect(compareWord(sound(3040), "end", 3040, {...c,width:5}).evidence?.basis).toBe("sound-alone");
 });
 
+test("signed-word-window scans past a word outside the latest search radius", () => {
+  const older = word("end", 2990 * 48, 700);
+  const newer = {...word("end", 3160 * 48, 300), pass:2};
+  const latest = {...newer, basis:"shot" as const, pass:3, at:3000 * 48, precisionMs:120};
+  const c = context(row([older,newer,latest], 48000, 3000 * 48), 120);
+  expect(compareWord(sound(3000), "end", 3000, c).evidence).toMatchObject({
+    basis:"sound-and-word", wordPass:1, precisionMs:700,
+  });
+});
+
 test("latest-claim-and-old-bundle respects member ownership, mate, cut and mixed-position overlap", () => {
   const first = row([word("end", 96000, 200)], 48000, 96000);
   const second = row([word("start", 98400, 400)], 98400, 192000);
