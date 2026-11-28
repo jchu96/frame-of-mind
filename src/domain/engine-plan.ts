@@ -37,7 +37,7 @@ export function routePreference(flag:unknown, setting:unknown,
   const mode = run ?? routeMode(setting);
   const namesSecond = (roles:Roles) => roles.grader === "twelvelabs" || (!file && roles.proposer === "twelvelabs");
   const library = flags.library !== undefined;
-  const chosen = library || Object.hasOwn(globalThis.fetch,"inMemoryAssetRequest") || namesSecond({grader:flags.grader ?? recipe.grader,proposer:flags.proposer ?? recipe.proposer});
+  const chosen = library || namesSecond({grader:flags.grader ?? recipe.grader,proposer:flags.proposer ?? recipe.proposer});
   if (mode === "one-engine" && (library || namesSecond(flags) || namesSecond(recipe)) && (run || !namesSecond(flags))) {
     throw new UsageError("route-conflict","One-engine routing conflicts with the selected Twelve Labs role.");
   }
