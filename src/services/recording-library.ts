@@ -33,8 +33,8 @@ export class RecordingLibrary {
   add(name:string,files:string[]) {
     return withMediaTransfer(async()=>{
       const {request,catalog,records} = await this.account(true);
-      const expiry = records.find(r=>r.library===name && r.indexExpiresAt)?.indexExpiresAt;
-      await this.deps.tell("With --library "+name+", what this run adds "+libraryPolicy+(expiry ? " ("+expiry+")" : "")+
+      const expiries = [...new Set(records.flatMap(r=>r.library===name && r.state!=="deleted" && r.indexExpiresAt ? [r.indexExpiresAt] : []))].sort();
+      await this.deps.tell("With --library "+name+", what this run adds "+libraryPolicy+(expiries.length ? " ("+expiries.join(", ")+")" : "")+
         ". Twelve Labs receives the recording, checks the index and polls the queue. Gemini receives nothing.");
       const entries:CopyReceipt[] = [];
       for (const path of files) {
@@ -44,7 +44,7 @@ export class RecordingLibrary {
           const sha = await sha256File(path);
           const receipt = await (this.deps.withSourceRecording ?? withSourceRecording)(resolve(path),{},"analysis",()=>{},async(file,clock,_audio,picture)=>{
             const duration = clock.observedEnd===undefined ? undefined : clock.elapsed(clock.observedEnd-clock.from);
-            if (duration===undefined || duration<4 || duration>14400 ||
+            if (duration===undefined || duration< (clock.grid.unit==="samples" ? 1 : 4) || duration>14400 ||
               (clock.grid.unit!=="samples" && (!picture?.width || !picture.height || picture.width<360 || picture.height<360 ||
                 picture.width>5184 || picture.height>2160 || Math.max(picture.height,picture.width)*10>Math.min(picture.height,picture.width)*24)))
               throw new ContractError("PROVIDER_LIMIT","Recording outside Marengo input limits.",{engine:"twelvelabs",reason:"media-limit"});

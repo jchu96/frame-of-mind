@@ -151,7 +151,8 @@ export function disclosure(plan: EnginePlan, segments?: import("./segment-defini
   const route = plan.planned;
   if (!route) return ["No engine key is configured."];
   const lines:string[] = [];
-  if (plan.retention.twelvelabs==="keep") lines.push("What this run adds to the named library "+libraryPolicy+(expiries.length ? " ("+expiries.join(", ")+")" : "")+". Twelve Labs checks the index and stored assets, uploads missing media and polls indexing. Search sends operator phrases. Gemini may receive calibration media, derived audio and grading stills when enabled.");
+  if (plan.retention.twelvelabs==="keep") lines.push("What this run adds to the named library "+libraryPolicy+(expiries.length ? " ("+expiries.join(", ")+")" : "")+". Twelve Labs checks the index and stored assets, uploads missing media and polls indexing.");
+  if (route.proposer.model==="marengo3.0") lines.push("Marengo receives the operator’s search phrases and searches the selected recording.");
   if (tighten && route.proposer.model==="marengo3.0") lines.push("Optional search-hit tightening calls Twelve Labs "+PEGASUS_MODEL+" on the existing asset.");
   if (route.grader.engine === "gemini" && route.proposer.engine !== "twelvelabs") {
     lines.push(route.proposer.engine === "file" ? "Gemini grades selected video, windows, stills and scoped context. Candidates come from the file."
@@ -163,14 +164,15 @@ export function disclosure(plan: EnginePlan, segments?: import("./segment-defini
   if (route.proposer.engine === "file") lines.push("Candidates come from the file.");
   for (const [engine,name] of [["gemini","Gemini"],["twelvelabs","Twelve Labs"]] as const) {
     const purposes:string[] = [];
-    if (route.proposer.engine === engine) purposes.push("proposes on selected video with the operator’s proposal instruction, focus and segment definitions");
+    if (route.proposer.engine === engine && route.proposer.model==="marengo3.0") purposes.push("returns matching index blocks");
+    else if (route.proposer.engine === engine) purposes.push("proposes on selected video with the operator’s proposal instruction, focus and segment definitions");
     if (route.grader.engine === engine) purposes.push("grades selected video, windows, stills and scoped context");
     if (engine === "gemini" && defaultDualRoute(plan)) purposes.push("may propose on the selection if Twelve Labs cannot");
     if (!purposes.length) continue;
     lines.push(name+" "+purposes.join(" and ")+". "+(plan.retention[engine] === "provider" ?
       name+" retains its upload until provider expiry." : plan.retention[engine]==="keep" ? "Library media is kept." : name+" deletes its scratch copies at run end."));
   }
-  if (route.proposer.engine === "twelvelabs" && segments) {
+  if (route.proposer.engine === "twelvelabs" && route.proposer.model!== "marengo3.0" && segments) {
     for (const def of segments) {
       const images = def.media_sources?.map(image=>image.name).join(", ");
       lines.push("Twelve Labs receives recipe definition "+def.id+(images ? " with reference images "+images : "")+".");

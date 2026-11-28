@@ -43,7 +43,7 @@ export async function inspectResources(row:CopyReceipt, request:LibraryRequest, 
     if (!index.success || index.data._id!==row.indexId || index.data.index_name!==row.library ||
         !index.data.models.some(m=>m.model_name===row.model)) return;
     if (index.data.expires_at!==undefined) row.indexExpiresAt=index.data.expires_at;
-    if (!row.indexedAssetId) return;
+    if (!row.indexedAssetId) return true;
     const entry = await request(entryPath(row));
     if (entry.status===404) row.entryState="absent";
     else if (entry.ok) {
@@ -52,6 +52,7 @@ export async function inspectResources(row:CopyReceipt, request:LibraryRequest, 
       if (value.status==="ready") row.entryState="ready";
       else if (["pending","queued","indexing","validating"].includes(value.status)) row.entryState="indexing";
     }
+    return true;
   } catch { /* An unreadable entry stays unknown regardless of the source observation. */ }
 }
 

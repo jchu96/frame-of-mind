@@ -1,7 +1,10 @@
 import { remoteId, type EvidenceKind, type SearchReceipt } from "../domain/engine-receipts.js";
 import { readCandidates, type Candidate, type CandidateRecording } from "../domain/candidates.js";
 import type { RangeClock } from "../domain/range-clock.js";
-import { invalidLibraryReply, MARENGO_MODEL } from "./library-resources.js";
+import { ContractError } from "../domain/contract-error.js";
+import { MARENGO_MODEL } from "./library-resources.js";
+
+const invalidSearchReply = () => new ContractError("PROVIDER_REFUSED","Invalid Twelve Labs search result.",{engine:"twelvelabs",phase:"propose",reason:"invalid-reply"});
 
 type Decimal = {units:bigint; divisor:bigint};
 type Hit = {row:Candidate;rank:number;first:Decimal;last:Decimal};
@@ -9,11 +12,11 @@ const zero = {units:0n,divisor:1n};
 const compare = (a:Decimal,b:Decimal) => a.units*b.divisor-b.units*a.divisor;
 const ceil = (n:bigint,d:bigint) => (n+d-1n)/d;
 function decimal(value:unknown):Decimal {
-  if (typeof value!=="string" || value.length>80) throw invalidLibraryReply();
+  if (typeof value!=="string" || value.length>80) throw invalidSearchReply();
   const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(value);
-  if (!match) throw invalidLibraryReply();
+  if (!match) throw invalidSearchReply();
   const places = (match[2]?.length ?? 0)-Number(match[3] ?? 0);
-  if (Math.abs(places)>100) throw invalidLibraryReply();
+  if (Math.abs(places)>100) throw invalidSearchReply();
   return {units:BigInt(match[1]+(match[2] ?? ""))*10n**BigInt(Math.max(0,-places)),divisor:10n**BigInt(Math.max(0,places))};
 }
 function pageFrom(text:string) {
@@ -21,15 +24,15 @@ function pageFrom(text:string) {
     // Project clip objects during parsing. Only the native numeric tokens for
     // start and end, the indexed video ID and rank cross this boundary.
     const page = JSON.parse(text,(key:string,value:unknown,ctx?:{source?:string})=>{
-      if (key==="start" || key==="end") return typeof value==="number" ? ctx?.source ?? String(value) : undefined;
+      if (key==="start" || key==="end") return typeof value==="number" ? ctx?.source : undefined;
       if (["","data","page_info","next_page_token","video_id","rank"].includes(key) || /^\d+$/.test(key)) return value;
       return undefined;
     });
-    if (!Array.isArray(page?.data)) throw invalidLibraryReply();
+    if (!Array.isArray(page?.data)) throw invalidSearchReply();
     const next:unknown=page.page_info?.next_page_token;
-    if (next!=null && (typeof next!=="string" || next.length>4096)) throw invalidLibraryReply();
+    if (next!=null && (typeof next!=="string" || next.length>4096)) throw invalidSearchReply();
     return {rows:page.data as unknown[],next:typeof next==="string" && next ? next : null};
-  } catch { throw invalidLibraryReply(); }
+  } catch { throw invalidSearchReply(); }
 }
 const evidenceOptions = {picture:"visual",sound:"audio",words:"transcription"};
 export class LibrarySearch {
@@ -54,13 +57,13 @@ export class LibrarySearch {
         const page=pageFrom(await response.text());
         for (const value of page.rows) {
           const result=++stats.returned;
-          if (!value || typeof value!=="object" || !("video_id" in value) || !remoteId.safeParse(value.video_id).success) throw invalidLibraryReply();
+          if (!value || typeof value!=="object" || !("video_id" in value) || !remoteId.safeParse(value.video_id).success) throw invalidSearchReply();
           if (value.video_id!==args.entryId) continue;
           const clip=value as Record<string,unknown>;
-          if (typeof clip.rank!=="number" || !Number.isSafeInteger(clip.rank) || clip.rank<1) throw invalidLibraryReply();
+          if (typeof clip.rank!=="number" || !Number.isSafeInteger(clip.rank) || clip.rank<1) throw invalidSearchReply();
           const first=decimal(clip.start),last=decimal(clip.end);
           const difference=compare(last,first);
-          if (compare(first,zero)<0n || difference<=0n) throw invalidLibraryReply();
+          if (compare(first,zero)<0n || difference<=0n) throw invalidSearchReply();
           const precision=Number(ceil(1000n*difference,first.divisor*last.divisor));
           const {num,den}=clock.grid.rate;
           const start=clock.from+first.units*BigInt(num)/(first.divisor*BigInt(den));
@@ -74,7 +77,7 @@ export class LibrarySearch {
           eligible.push({row:row!,rank:clip.rank,first,last});
         }
         if (!page.next) break;
-        if (page.next==="." || page.next===".." || seen.has(page.next)) throw invalidLibraryReply();
+        if (page.next==="." || page.next===".." || seen.has(page.next)) throw invalidSearchReply();
         seen.add(page.next);
         response=await args.request("/search/"+encodeURIComponent(page.next));
       }
@@ -91,7 +94,7 @@ export class LibrarySearch {
     }
     groups.sort((a,b)=>a.best-b.best || a.ordinal-b.ordinal || a.hits[0]!.row.start-b.hits[0]!.row.start);
     this.receipt.omittedByLimit=Math.max(0,groups.length-budget);
-    const candidates=groups.slice(0,budget).map(({ordinal,hits})=>{
+    const candidates=groups.slice(0,budget).map(({hits})=>{
       const members=hits.map(h=>h.row);
       const first=members[0]!,last=members.at(-1)!;
       this.members.set(first.id,members);

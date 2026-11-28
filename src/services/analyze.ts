@@ -1040,7 +1040,7 @@ export class AnalysisOrchestrator {
             const indexed = await adapterFor("proposer").propose(
               indexMeeting,
               options.recipe,
-              options.focus,
+              plan.reason && queries.length ? [options.focus,...queries].filter(Boolean).join("\n") : options.focus,
               indexFps,
               derivedTranscript,
               ...hints,
@@ -1163,6 +1163,11 @@ export class AnalysisOrchestrator {
         ): Promise<DetailAttempt> => {
           assertNotCanceled(execution.signal);
           if (stopped) return {kind:"provider",reason:stopped,attempts:0};
+          const originalWindow = candidate;
+          const row = proposalsByWindow.get(candidate)!;
+          const members = twelve?.searchAdapter?.members.get(row.id);
+          const placement = placementWindow(row,sourceClock,members);
+          if (placement) candidate = {...candidate,start:secondsToTimestamp(Math.floor(placement.start)),end:secondsToTimestamp(Math.ceil(placement.end))};
           // CLI jobs account against a separate upload grant and omit inline images.
           const frames = soundOnly || execution.jobScratchRoot ? undefined : await extractDetailStills(
             localVideo, candidate, duration, temp, indexNumber, this.screenshot, () => assertNotCanceled(execution.signal), sourceClock,
@@ -1185,9 +1190,6 @@ export class AnalysisOrchestrator {
               // when no other detail call can overlap it.
               const usageBefore = detailConcurrency === 1 ? usageCountsOf(analyzer) : undefined;
               try {
-                const row = proposalsByWindow.get(candidate)!;
-                const members = twelve?.searchAdapter?.members.get(row.id);
-                const placement = placementWindow(row,sourceClock,members);
                 const window = placement ?? (engine === "gemini" ? clipWindow(candidate.start,candidate.end) :
                   {start:timestampToSeconds(candidate.start),end:timestampToSeconds(candidate.end)});
                 if (members) {
@@ -1265,7 +1267,7 @@ export class AnalysisOrchestrator {
                     await tellRoute("Twelve Labs tightening returned no usable refinement ("+call.reason+").");
                   }
                 }
-                proposalsByWindow.set(candidate,placed);
+                proposalsByWindow.set(originalWindow,placed);
                 return verdict;
               } catch (error) {
                 if (error instanceof CandidateAnalysisError) {
@@ -1360,8 +1362,8 @@ export class AnalysisOrchestrator {
             assertNotCanceled(execution.signal);
             assertEvidenceWithinCandidate(
               result.evidence?.timestamp,
-              candidate.start,
-              candidate.end,
+              row.chain.length && row.basis.start==="search-hit" ? secondsToTimestamp(Math.floor(sourceClock.elapsed(BigInt(edges.start.at)-sourceClock.from))) : candidate.start,
+              row.chain.length && row.basis.end==="search-hit" ? secondsToTimestamp(Math.ceil(sourceClock.elapsed(BigInt(edges.end.at)-sourceClock.from))) : candidate.end,
             );
             if (result.evidence?.timestamp) {
               const sec = timestampToSeconds(result.evidence.timestamp);

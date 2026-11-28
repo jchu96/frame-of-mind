@@ -129,18 +129,19 @@ export class TwelveLabs implements RecordingEngine {
     private readonly budget=10) {
     this.indexWait = {limitSeconds:limit ?? Math.ceil(900+(recording.duration ?? 0)/2),elapsedMs:0};
   }
-  private async raw(phase:Phase,path:string,init:RequestInit = {}, creation?:CopyReceipt, retries = 0):Promise<Response> {
+  private async raw(phase:Phase,path:string,init:RequestInit = {}, creation?:CopyReceipt, retries = 0, allowMissing = false):Promise<Response> {
     let response:Response;
     try { response = await this.request(path,{...init, signal:this.signal}); }
     catch (e) {
       this.signal?.throwIfAborted();
       throw fault(phase,(e as Error)?.name === "TimeoutError" ? "request-timeout" : "network");
     }
+    if (allowMissing && response.status===404) return response;
     if (!response.ok) {
       const code = await response.json().then(d=>d.code ?? d.error?.code).catch(()=>undefined);
       if (!creation && (init.method!=="POST" || path==="/search") && response.status === 429 && retries < 2) {
         await this.sleep(1000 * (retries+1));
-        return this.raw(phase,path,init,undefined,retries+1);
+        return this.raw(phase,path,init,undefined,retries+1,allowMissing);
       }
       // A definite refusal did not create a resource. A transport failure or
       // malformed success leaves its intent unconfirmed, never replayable.
@@ -238,13 +239,17 @@ export class TwelveLabs implements RecordingEngine {
       try {
         if (existing) {
           await this.tell("Resuming "+row.receiptId+".");
-          await inspectResources(row,this.request,this.now());
-          if (!row.assetId || row.sourceState!=="present" || row.step==="delete" ||
+          let lookupError:unknown;
+          const verifiedIndex = await inspectResources(row,async path=>{
+            try { return await this.raw("index",path,{},undefined,0,true); }
+            catch (error) { lookupError ??= error; throw error; }
+          },this.now());
+          if (!verifiedIndex || !row.assetId || row.sourceState!=="present" || row.step==="delete" ||
             !row.indexId || !["index","upload"].includes(row.step ?? "") ||
             (row.step==="index" && !["ready","indexing"].includes(row.entryState!))) {
-            row.state = "pending";
+            row.state = "pending"; row.reason="identity-unconfirmed";
             await this.tell("Receipt "+row.receiptId+" has entry "+row.entryState+" and source "+row.sourceState+".");
-            throw invalidLibraryReply();
+            throw lookupError ?? invalidLibraryReply();
           }
           await this.ready("/assets/"+row.assetId,"index",row.assetId,row.operationId);
         } else {

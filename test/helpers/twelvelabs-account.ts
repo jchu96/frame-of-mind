@@ -13,6 +13,7 @@ export class TwelveLabsAccount {
   indexExpiresAt:string|null = null;
   searchRows = (video_id:string):unknown[] => [{video_id,rank:1,start:4,end:13,transcription:"SPOKEN_FIXTURE_MARKER"}];
   placement:{start:number;end:number}|null = {start:125,end:275};
+  refinement={start:{at:126,precisionMs:200},end:{at:274,precisionMs:200}};
   expireIndexes() {
     this.indexes.clear();
     this.entries.clear();
@@ -153,7 +154,7 @@ export class TwelveLabsAccount {
       const segments = def?.fields.some(f=>f.type==="time_array") ? [{start_time:1,end_time:5,metadata:{
         lines:[{start_time:1,end_time:2,line:"First."},{start_time:3,end_time:5,line:"Next."}]}}] : this.segments;
       return Response.json({task_id:taskId,custom_id:task.custom_id,status:this.queued ? "processing" : "ready",
-        result:{data:JSON.stringify(def ? {[def.id]:this.empty ? [] : segments,...(this.malformedGroup && {incomplete:null})} : {...verdict,...(JSON.stringify(task.response_format).includes("placement") && {placement:this.placement})})},
+        result:{data:JSON.stringify(def ? {[def.id]:this.empty ? [] : segments,...(this.malformedGroup && {incomplete:null})} : JSON.stringify(task.response_format).includes("precisionMs") ? this.refinement : {...verdict,...(JSON.stringify(task.response_format).includes("placement") && {placement:this.placement})})},
         ...(this.partial && def && {error:{message:"The result may be incomplete."}})});
     }
     if (path === "/analyze" && method === "POST") {

@@ -22,7 +22,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(root => rm(root,{force:true,recursive:true})));
 });
 
-async function fixture() {
+async function fixture(decodeSpeechEnvelope?:import("../src/services/analyze.js").AnalysisOrchestratorDependencies["decodeSpeechEnvelope"]) {
   const root = await mkdtemp(join(tmpdir(),"engine-routes-"));
   roots.push(root);
   const video = join(root,"clip.mp4");
@@ -56,7 +56,7 @@ async function fixture() {
     },
   };
   let count = 0, elapsed = 0;
-  const deps = {createContextSource:() => {throw new Error("unexpected context")},createAnalyzer:() => media,
+  const deps = {decodeSpeechEnvelope,createContextSource:() => {throw new Error("unexpected context")},createAnalyzer:() => media,
     withSourceRecording:fixtureSource(()=>20),createRunId:()=>"fixture-" + ++count,
     probeDurationSeconds:async()=>20,extractScreenshot:async()=>false,receiptDirectory:join(root,"receipts"),
     sleep:async(ms:number)=>{elapsed+=ms},now:()=>new Date(Date.UTC(2026,0,1)+elapsed).toISOString()};
@@ -542,8 +542,14 @@ it("hit-text-isolation drops transcriptions from valid and malformed search resu
 });
 
 it.each(["gemini","twelvelabs"])("placed-hit-snap uses the ordinary %s verdict to place both edges together",async grader=>{
-  const f = await fixture();
-  const valid = await f.run({...searchRun,grader});
+  const block = new Float32Array(2000).fill(-90);
+  block.fill(-10,500,1100);
+  const decode=vi.fn(async()=>({startMs:0,blocks:[block],length:block.length}));
+  const f = await fixture(decode);
+  const valid = await f.run({...searchRun,grader,snapSettings:{gapMs:250,windowMs:1000}});
+  const {start,endExclusive}=valid.analysis.items[0]!.resolvedEdges!;
+  expect([start.status,endExclusive.status]).toEqual(["measured","measured"]);
+  expect(decode).toHaveBeenCalled();
   const proposal = valid.analysis.items[0]?.proposal;
   expect(proposal).toMatchObject({id:"hit-1-1",label:"Search hit",start:100,end:325,
     basis:{start:"search-hit",end:"search-hit"},precisionMs:{start:9000,end:9000}});
@@ -576,6 +582,36 @@ it("expired index and present source remain separately visible without another u
   await expect(f.run(searchRun)).rejects.toMatchObject({details:{reason:expect.any(String)}});
   expect(f.events[before]).toContain(listing.retention+" ("+f.account.indexExpiresAt+")");
   expect(f.events.slice(before).join("\n")).toContain("entry expired and source present");
+  expect(f.events.slice(before)).not.toContain("wire:gemini");
   expect(f.account.creates).toHaveLength(1);
   expect(f.account.entryCreates).toHaveLength(1);
+});
+
+it("tightens only on request, on the existing asset and with Pegasus attribution",async()=>{
+  const f=await fixture();
+  const ordinary=await f.run(searchRun);
+  expect(ordinary.manifest.engineCalls?.some(call=>call.material.includes("tightening"))).toBe(false);
+  const before=f.events.length;
+  const run=await f.run({...searchRun,tighten:"search-hits"});
+  const announce=f.events.slice(before).findIndex(line=>line.includes("tightening") && line.includes("pegasus1.6"));
+  expect(announce).toBeGreaterThanOrEqual(0);
+  expect(announce).toBeLessThan(f.events.slice(before).findIndex(line=>line.startsWith("wire:")));
+  expect(run.manifest.engineCalls).toContainEqual(expect.objectContaining({role:"proposer",model:"pegasus1.6",material:"search hit tightening on existing asset",result:"complete"}));
+  expect(run.analysis.items[0]?.proposal?.chain.slice(2)).toMatchObject([
+    {edge:"start",at:126,by:{engine:"twelvelabs",model:"pegasus1.6"}},{edge:"end",at:274,by:{engine:"twelvelabs",model:"pegasus1.6"}},
+  ]);
+  f.account.refinement.start.at=25;
+  const invalid=await f.run({...searchRun,tighten:"search-hits"});
+  expect(invalid.analysis.items[0]?.proposal?.chain.map(p=>p.at)).toEqual([125,275,274]);
+  expect(f.events.join("\n")).toContain("Dropped a tightening claim");
+  expect(f.account.creates).toHaveLength(1);
+});
+
+it("merges adjacent hits in source order and records each phrase's budget and ranks",async()=>{
+  const f=await fixture();
+  f.account.searchRows=video_id=>[{video_id,start:8,end:13,rank:2},{video_id,start:4,end:8,rank:1}];
+  const run=await f.run({...searchRun,query:["opening","closing"],maxIncidents:2,searchEvidence:["sound"]});
+  expect(run.manifest.search?.queries).toEqual([1,2].map(ordinal=>({ordinal,budget:2,evidenceKinds:["sound"],returned:2,kept:2,gradedWindows:1})));
+  expect(run.analysis.items[0]?.proposalMembers?.map(m=>m.id)).toEqual(["hit-1-2","hit-1-1"]);
+  expect(run.manifest.search?.windows[0]?.members.map(m=>m.rank)).toEqual([1,2]);
 });
