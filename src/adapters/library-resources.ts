@@ -10,6 +10,24 @@ export const jsonPost = (body:unknown):RequestInit => ({
   method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),
 });
 export const entryPath = (r:CopyReceipt) => "/indexes/"+r.indexId+"/indexed-assets/"+r.indexedAssetId;
+export function indexEntryState(status:unknown):"ready"|"failed"|"indexing"|"unknown" {
+  switch (status) {
+    case "ready": return "ready";
+    case "failed": return "failed";
+    case "pending":
+    case "queued":
+    case "indexing":
+    case "validating": return "indexing";
+    default: return "unknown";
+  }
+}
+
+export function indexFailed() {
+  return new ContractError("PROVIDER_REFUSED",
+    "The provider could not index this recording. Delete it from the library and add it again, or analyse the file on its own with analyze --video FILE.",
+    {engine:"twelvelabs",phase:"index",reason:"index-failed"});
+}
+
 export function invalidLibraryReply() {
   return new ContractError("PROVIDER_REFUSED","Twelve Labs returned an unverified library resource.",{engine:"twelvelabs",phase:"index",reason:"invalid-reply"});
 }
@@ -49,8 +67,7 @@ export async function inspectResources(row:CopyReceipt, request:LibraryRequest, 
     else if (entry.ok) {
       const value = await entry.json();
       if (value?._id!==row.indexedAssetId || value.asset_id!==row.assetId) return;
-      if (value.status==="ready") row.entryState="ready";
-      else if (["pending","queued","indexing","validating"].includes(value.status)) row.entryState="indexing";
+      row.entryState=indexEntryState(value.status);
     }
     return true;
   } catch { /* An unreadable entry stays unknown regardless of the source observation. */ }
@@ -76,7 +93,7 @@ export async function removeKept(row:CopyReceipt, request:LibraryRequest, now:st
   if (!row.owned || row.retention!=="keep" || !row.assetId) return "identity-unconfirmed";
   await inspectResources(row,request,now);
   if (row.sourceState==="unknown" || row.entryState==="unknown") return "identity-unconfirmed";
-  if (row.entryState==="ready" || row.entryState==="indexing") {
+  if (row.entryState==="ready" || row.entryState==="indexing" || row.entryState==="failed") {
     if (row.sourceState!=="present") return "identity-unconfirmed";
     const blocked = await foreignLink(row,request,true);
     if (blocked) return blocked;

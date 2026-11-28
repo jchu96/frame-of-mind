@@ -3,8 +3,8 @@ import { pipeline } from "node:stream/promises";
 import { open, rm, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { createScratch } from "../adapters/scratch.js";
-import { entryPath, indexDetails, invalidLibraryReply, MARENGO_MODEL } from "../adapters/library-resources.js";
-import { accountScope, readScratchReceipts } from "../adapters/twelvelabs-receipts.js";
+import { entryPath, indexDetails, indexEntryState, indexFailed, invalidLibraryReply, MARENGO_MODEL } from "../adapters/library-resources.js";
+import { accountScope, readScratchReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
 import { LibrarySearch, searchLibrary, type IndexedSearchSource } from "../adapters/twelvelabs-search.js";
 import { checkedTwelveRequest, twelveTransport } from "../adapters/twelvelabs.js";
 import type { CandidatesDocument } from "../domain/candidates.js";
@@ -139,8 +139,24 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
       for (;;) {
         const e=await (await request(entryPath(r))).json();
         if (e?._id!==r.indexedAssetId || e.asset_id!==r.assetId) throw invalidLibraryReply();
-        if (e.status==="ready") return;
-        if (!["pending","queued","indexing","validating"].includes(e.status)) throw invalidLibraryReply();
+        const state=indexEntryState(e.status);
+        if (state==="ready") return;
+        if (state==="unknown") throw invalidLibraryReply();
+        if (state==="failed") {
+          const receipts=new ScratchReceipts(ledger,key,r.runId,deps.now);
+          await receipts.withLibrary(options.library,async rows=>{
+            const current=rows.find(row=>row.receiptId===r.receiptId && row.step==="index" &&
+              row.indexId===r.indexId && row.indexedAssetId===r.indexedAssetId && row.assetId===r.assetId);
+            if (current) {
+              current.entryState="failed";
+              current.reason="index-failed";
+              current.state="pending";
+              current.checkedAt=deps.now();
+              await receipts.write(current,false);
+            }
+          });
+          throw indexFailed();
+        }
         const elapsed=Date.parse(deps.now())-begin;
         if (elapsed>=limitMs) throw new ContractError("PROVIDER_UNREACHABLE",shootFailureMessage,{engine:"twelvelabs",phase:"index",reason:"index-timeout"});
         if (elapsed>=nextLine) { await disclose("Twelve Labs indexing queue is still pending."); nextLine+=30_000; }
@@ -148,15 +164,16 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
         execution.signal?.throwIfAborted();
       }
     };
-    for (const {receipt} of indexed) if (receipt.entryState==="indexing") await wait(receipt);
+    const checkBeforeSearch=(r:CopyReceipt)=>r.entryState==="indexing" || r.entryState==="failed";
+    for (const {receipt} of indexed) if (checkBeforeSearch(receipt)) await wait(receipt);
     outcome=await searchLibrary({indexId:idx.data._id,queries,budget,evidence:options.searchEvidence ?? ["picture","sound","words"],request},entries);
-    for (const {receipt} of indexed) if (outcome.matched.has(receipt.recordingSha256) && receipt.entryState!=="indexing") await wait(receipt);
+    for (const {receipt} of indexed) if (outcome.matched.has(receipt.recordingSha256) && !checkBeforeSearch(receipt)) await wait(receipt);
   } catch (error) {
     execution.signal?.throwIfAborted();
     const fault=error instanceof ContractError ? error : invalidLibraryReply();
     plan.reason=engineReason.safeParse(fault.details?.reason).data ?? "invalid-reply";
     plan.used=null;
-    throw new ContractError(fault.code,shootFailureMessage,{...fault.details,enginePlan:plan});
+    throw new ContractError(fault.code,plan.reason==="index-failed" ? fault.message : shootFailureMessage,{...fault.details,enginePlan:plan});
   }
   counts.unmatchedHits=outcome.unmatchedHits;
   counts.returned=outcome.returned;

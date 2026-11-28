@@ -94,7 +94,11 @@ export class RecordingLibrary {
           if (row.reason==="multipart-unfinished") { entries.push(row); continue; }
           try { await inspectResources(row,request,this.now()); }
           catch { row.reason="identity-unconfirmed"; }
-          if (row.step!=="delete" && row.state!=="unconfirmed") row.state = row.entryState==="ready" && row.sourceState==="present" ? "kept" : "pending";
+          if (row.step!=="delete" && row.state!=="unconfirmed") {
+            row.state = row.entryState==="ready" && row.sourceState==="present" ? "kept" : "pending";
+            if (row.entryState==="failed") row.reason="index-failed";
+            else if (row.reason==="index-failed") row.reason=null;
+          }
           await catalog.write(row,false);
           entries.push(row);
         }

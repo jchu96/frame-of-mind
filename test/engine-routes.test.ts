@@ -790,6 +790,28 @@ it("named-library-resume verifies a pending entry without repeating either creat
   expect(paths).toContain("/indexes/"+entry!.index_id+"/indexed-assets/"+entry!._id);
 });
 
+it("lists a newly failed entry live and offline and counts the kept source in doctor",async()=>{
+  const f = await fixture();
+  const library = await libraryFor(f);
+  const [receipt] = await library.add("rushes",[f.video]);
+  const cli = await routeCli(f,"ambient");
+  const receipts = await import("../src/adapters/twelvelabs-receipts.js");
+  const {readLibraryListReceipts,readScopedListReceipts} = receipts;
+  vi.spyOn(receipts,"readLibraryListReceipts").mockImplementation(path=>readLibraryListReceipts(path ?? f.deps.receiptDirectory));
+  vi.spyOn(receipts,"readScopedListReceipts").mockImplementation(path=>readScopedListReceipts(path ?? f.deps.receiptDirectory));
+  f.account.entryStatus = "failed";
+  try {
+    for (const flags of [[],["--local"]]) {
+      const args=["library","list",...flags];
+      const json=validateCliDocument("library-list",await cli.invoke([...args,"--json"]));
+      expect(json.entries).toMatchObject([{receiptId:receipt!.receiptId,entryState:"failed",reason:"index-failed"}]);
+      expect(await cli.invoke(args)).toMatch(/failed.*index-failed/);
+    }
+    const doctor=validateCliDocument("doctor",await cli.invoke(["doctor","--json"]));
+    expect(doctor.catalog).toMatchObject({kept:0,pending:1,unconfirmed:0});
+  } finally { vi.restoreAllMocks(); }
+});
+
 it("failed-entry-deletable",async()=>{
   const f = await fixture();
   const library = await libraryFor(f);
