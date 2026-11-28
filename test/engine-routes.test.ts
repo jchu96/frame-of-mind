@@ -700,6 +700,75 @@ async function libraryFor(f:Awaited<ReturnType<typeof fixture>>) {
   return new RecordingLibrary({...f.deps,key:"synthetic-twelve",tell:async(line:string)=>{f.events.push(line)}});
 }
 
+it("library list marks rows of another key",async()=>{
+  const f = await fixture();
+  const library = await libraryFor(f);
+  const [own] = await library.add("rushes",[f.video]);
+  const directory = f.deps.receiptDirectory;
+  const receipts = await import("../src/adapters/twelvelabs-receipts.js");
+  const saved = JSON.parse(await readFile(join(directory,own!.receiptId+".json"),"utf8"));
+  const otherKey = "synthetic-second-key";
+  const foreignId = "00000000-0000-4000-8000-000000000002";
+  const legacyId = "00000000-0000-4000-8000-000000000003";
+  async function saveRow(id:string,scope?:string) {
+    const receipt = {...saved.receipt,receiptId:id,accountScope:scope};
+    await writeFile(join(directory,id+".json"),JSON.stringify({...saved,receipt}),{mode:0o600});
+  }
+  await saveRow(foreignId,receipts.accountScope(otherKey));
+  f.account.requests.length = 0;
+  await expect(library.delete(foreignId)).rejects.toMatchObject({code:"NOT_FOUND"});
+  await saveRow(legacyId);
+
+  const {program} = await import("../src/cli-main.js");
+  const settings = await import("../src/cli-settings.js");
+  const select = (environment:NodeJS.ProcessEnv)=>settings.createCliSettings({cwd:f.root,accountHome:f.root,mode:"clean",environment});
+  const getSettings = vi.spyOn(settings,"cliSettings").mockReturnValue(select({TWELVELABS_API_KEY:"synthetic-twelve"}));
+  const localScan = receipts.readLibraryListReceipts, liveScan = receipts.readScopedListReceipts;
+  vi.spyOn(receipts,"readLibraryListReceipts").mockImplementation(path=>localScan(path ?? directory));
+  vi.spyOn(receipts,"readScopedListReceipts").mockImplementation(path=>liveScan(path ?? directory));
+  const out = vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  const list = async (...flags:string[])=>{
+    out.mockClear();
+    await program.parseAsync(["library","list",...flags],{from:"user"});
+    const output = out.mock.calls.map(([chunk])=>String(chunk)).join("");
+    for (const privateValue of [directory,f.video,otherKey,"synthetic-twelve"]) expect(output).not.toContain(privateValue);
+    return output;
+  };
+  const flagsById = async ()=>{
+    const {entries} = validateCliDocument("library-list",await list("--local","--json"));
+    return Object.fromEntries(entries.map((row:{receiptId:string; ownedByKeyInUse:unknown})=>[row.receiptId,row.ownedByKeyInUse]));
+  };
+  try {
+    const first = await flagsById();
+    expect(first[foreignId]).toBe(false);
+    expect(first).toEqual({[own!.receiptId]:true,[foreignId]:false,[legacyId]:"unknown"});
+    const plain = (await list("--local")).split("\n");
+    for (const [id,label] of [[own!.receiptId,"belongs to the current key"],[foreignId,"belongs to another key"],[legacyId,"key ownership unknown"]] as const)
+      expect(plain.find(line=>line.startsWith(id))).toContain(label);
+
+    getSettings.mockReturnValue(select({TWELVELABS_API_KEY:otherKey}));
+    expect(await flagsById()).toEqual({[own!.receiptId]:false,[foreignId]:true,[legacyId]:"unknown"});
+    getSettings.mockReturnValue(select({}));
+    expect(await flagsById()).toEqual({[own!.receiptId]:"unknown",[foreignId]:"unknown",[legacyId]:"unknown"});
+    const {writeFixtureRuntime} = await import("./helpers/key-command-runtime.js");
+    const helper = select({FRAME_OF_MIND_TWELVELABS_KEY_COMMAND:JSON.stringify([writeFixtureRuntime(f.root)])});
+    const acquire = vi.spyOn(helper,"providerKey").mockImplementation(()=>{throw new Error("Unexpected offline key acquisition");});
+    getSettings.mockReturnValue(helper);
+    expect(await flagsById()).toEqual({[own!.receiptId]:"unknown",[foreignId]:"unknown",[legacyId]:"unknown"});
+    expect(acquire).not.toHaveBeenCalled();
+    expect(f.account.requests).toEqual([]);
+
+    getSettings.mockReturnValue(select({TWELVELABS_API_KEY:"synthetic-twelve"}));
+    const live = validateCliDocument("library-list",await list("--json"));
+    expect(live.entries).toMatchObject([{receiptId:own!.receiptId,ownedByKeyInUse:true}]);
+    expect(f.account.requests.map(r=>r.method+" "+r.path)).toEqual([
+      "GET /assets/"+own!.assetId,"GET /indexes/"+own!.indexId,"GET /indexes/"+own!.indexId+"/indexed-assets/"+own!.indexedAssetId,
+    ]);
+    const stored = JSON.parse(await readFile(join(directory,own!.receiptId+".json"),"utf8"));
+    expect(stored.receipt).not.toHaveProperty("ownedByKeyInUse");
+  } finally {vi.restoreAllMocks();}
+});
+
 it("named-library-resume verifies a pending entry without repeating either create",async()=>{
   const f = await fixture();
   f.account.indexing = true;

@@ -41,7 +41,6 @@
             "library",
             "createdAt",
             "state",
-            "accountScope",
             "recording",
             "owned",
             "retention",
@@ -57,6 +56,10 @@
             },
             "owned": {
               "type": "boolean"
+            },
+            "ownedByKeyInUse": {
+              "enum": [true, false, "unknown"],
+              "description": "Whether the receipt belongs to the selected key. Unknown when the key or the stored scope is unavailable."
             },
             "state": {
               "enum": [
