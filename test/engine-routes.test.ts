@@ -843,3 +843,43 @@ it("shoot-path-private continues after one hit source fails clock verification",
   expect(reply.counts).toMatchObject({runs:1,unmeasured:0,hitRecordings:2});
   expect(JSON.stringify([reply,f.events,await filesBelow(f.options.outputRoot)])).not.toContain("PRIVATE_SHOOT_NAME");
 });
+
+it("shoot-groups-by-fingerprint grades adjacent cuts of one recording on their own assets",async()=>{
+  const f=await fixture();
+  const source=f.deps.withSourceRecording;
+  f.deps.withSourceRecording=(path,options,needs,tell,consume)=>source(path,options,needs,tell,async(file,clock,audio,picture)=>{
+    if (!options.from && !options.to) return consume(file,clock,audio,picture);
+    const cut=join(f.root,"cut-"+clock.from+".mp4");
+    await writeFile(cut,"fixture cut "+clock.from+" through "+clock.to);
+    return consume(cut,clock,audio,picture);
+  });
+  const indexed=[];
+  for (const [from,to] of [["0","10"],["10","20"]]) {
+    const run=await f.run({...searchRun,from,to});
+    indexed.push(run.manifest.library!.find(entry=>entry.operation==="index")!);
+  }
+  const [left,right]=indexed;
+  if (!left || !right) throw new Error("Missing fixture cuts.");
+  expect(left.assetId).not.toBe(right.assetId);
+  expect(left.recordingSha256).toBe(right.recordingSha256);
+  f.account.searchRows=video_id=>video_id===left.indexedAssetId ? [{video_id,rank:1,start:8,end:10}] : [{video_id,rank:1,start:0,end:2}];
+  f.account.requests.length=0;
+  f.account.placement=null;
+  const reply=await new AnalysisOrchestrator(f.deps).analyzeShoot({...f.options,video:undefined,library:"rushes",
+    query:["opening"],grader:"twelvelabs",detailConcurrency:2});
+  expect(reply.counts).toMatchObject({hitRecordings:1,runs:1,scheduled:2,omitted:0});
+  expect(reply.candidatesByFingerprint[left.recordingSha256]?.candidates.map(row=>[row.start,row.end])).toEqual([[200,250],[250,300]]);
+  const grades=f.account.requests.filter(r=>r.method==="POST" && r.path==="/analyze/tasks").map(r=>JSON.parse(r.body));
+  expect(grades).toHaveLength(2);
+  expect(grades).toEqual(expect.arrayContaining([
+    expect.objectContaining({video:{type:"asset_id",asset_id:left.assetId},start_time:6,end_time:10}),
+    expect.objectContaining({video:{type:"asset_id",asset_id:right.assetId},start_time:0,end_time:4}),
+  ]));
+  const manifests=await filesBelow(f.options.outputRoot);
+  const row=reply.results.find(r=>r.state==="run");
+  expect(row?.state).toBe("run");
+  if (row?.state==="run") {
+    const result=manifests.find(file=>file.path.endsWith("/"+row.runId+"/outcome.json"));
+    expect(JSON.parse(result!.body).candidates).toMatchObject({selected:2,failed:0,rejected:2});
+  }
+});
