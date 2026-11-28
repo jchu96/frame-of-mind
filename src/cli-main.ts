@@ -1,7 +1,9 @@
 import { readScratchReceipts } from "./adapters/twelvelabs-receipts.js";
-import { checkDirectUpload, checkReceiptAccess, checkRoles, DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, disclosure, enginePlan, fallbackMessage, usesTwelveLabs } from "./domain/engine-plan.js";
+import { checkDirectUpload, checkGeminiUploadSize, checkReceiptAccess, checkRoles, DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, disclosure, enginePlan, fallbackMessage, usesTwelveLabs } from "./domain/engine-plan.js";
 import { rangeFields } from "./domain/range-fields.js";
 import { rangeUsage } from "./domain/range-clock.js";
+import { probeDurationSeconds } from "./services/audio.js";
+import { MAX_RECORDING_BYTES } from "./lib/files.js";
 import { isRanged, withSourceRecording } from "./services/source-recording.js";
 import { applicationSetting } from "./lib/application-settings.js";
 import { KeyCommandRefused } from "./key-command.js";
@@ -390,11 +392,18 @@ program
             const selection = !video ? undefined : wholeBytes !== undefined && (wholeBytes > MULTIPART_UPLOAD_BYTES || (flags.forbidTwelvelabsMultipart && wholeBytes > DIRECT_UPLOAD_BYTES))
               ? {bytes:wholeBytes,soundOnly:false}
               : await withSourceRecording(video,flags,"analysis",line=>process.stderr.write(line+"\n"),
-                async (cut,clock,_audio,picture)=>({bytes:(await stat(cut)).size,soundOnly:clock.grid.unit === "samples",picture,
-                  duration:clock.cutLength === undefined ? undefined : clock.elapsed(clock.cutLength)}));
+                async (cut,clock,_audio,picture)=>{
+                  const bytes = (await stat(cut)).size;
+                  const soundOnly = clock.grid.unit === "samples";
+                  const duration = bytes > DIRECT_UPLOAD_BYTES && !isRanged(flags) && !soundOnly
+                    ? await probeDurationSeconds(cut)
+                    : clock.cutLength === undefined ? undefined : clock.elapsed(clock.cutLength);
+                  return {bytes,soundOnly,picture,duration};
+                });
             const hint = checkDirectUpload(plan, selection?.bytes, argv,selection,flags.forbidTwelvelabsMultipart);
             if (plan.reason) process.stderr.write(fallbackMessage(plan.reason) + "\n");
             if (hint) process.stderr.write(hint + "\n");
+            if (plan.uploadMode === "multipart" && selection) checkGeminiUploadSize(plan,selection.bytes,MAX_RECORDING_BYTES);
           }
           writeDocument({enginePlan:plan});
           return;

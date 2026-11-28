@@ -609,3 +609,27 @@ it("key-not-to-storage refuses an issued address containing a tool credential",a
   expect(account.parts.flatMap(p=>p.credentials)).toEqual([]);
   expect(result).toMatchObject({details:{reason:"storage-address",phase:"prepare",sent:false}});
 });
+
+it.each(["allow","forbid"])("previews large recording mode %s without a session or storage call",async policy=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  const {program} = await import("../src/cli-main.js");
+  const source = await import("../src/services/source-recording.js");
+  const audio = await import("../src/services/audio.js");
+  const receipts = await import("../src/adapters/twelvelabs-receipts.js");
+  vi.spyOn(source,"withSourceRecording").mockImplementation(f.deps.withSourceRecording);
+  vi.spyOn(audio,"probeDurationSeconds").mockResolvedValue(20);
+  vi.spyOn(receipts,"readScratchReceipts").mockResolvedValue({readable:true,path:f.deps.receiptDirectory,records:[]});
+  vi.stubEnv("GEMINI_API_KEY","synthetic-gemini-key");
+  vi.stubEnv("TWELVELABS_API_KEY","synthetic-twelve");
+  const stdout = vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  try {
+    await program.parseAsync(["analyze","--json","--dry-run","--source","none","--video",f.video,
+      ...(policy === "forbid" ? ["--forbid-twelvelabs-multipart"] : [])],{from:"user"});
+    const {enginePlan:plan} = JSON.parse(stdout.mock.calls.map(([chunk])=>chunk).join(""));
+    expect(plan).toMatchObject(policy === "allow" ? {uploadMode:"multipart",expected:{proposer:{engine:"twelvelabs"}}} :
+      {reason:"media-limit",expected:{proposer:{engine:"gemini"}}});
+    expect(account.wire).toEqual([]);
+  } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});

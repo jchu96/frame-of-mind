@@ -84,6 +84,12 @@ export function usesTwelveLabs(plan: EnginePlan) {
   return route?.proposer.engine === "twelvelabs" || route?.grader.engine === "twelvelabs";
 }
 
+export function checkGeminiUploadSize(plan:EnginePlan, bytes:number, limit:number) {
+  const route = plan.used ?? plan.expected;
+  if (bytes > limit && (route?.proposer.engine === "gemini" || route?.grader.engine === "gemini"))
+    throw new Error("Recording exceeds the Gemini Files API 2 GB per-file limit.");
+}
+
 export function geminiRetry(argv: readonly string[], file: boolean) {
   const retry: string[] = [];
   for (let i = 0; i < argv.length; i++) {

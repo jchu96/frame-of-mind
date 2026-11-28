@@ -1,7 +1,7 @@
 import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
 import { readScratchReceipts, ScratchReceipts, type ReadableReceipts } from "../adapters/twelvelabs-receipts.js";
 import type { EngineCall } from "../domain/engine-receipts.js";
-import { defaultDualRoute, engineReason, fallbackPlan, geminiRetry, PEGASUS_MODEL, multipartDisclosure, checkDirectUpload, checkReceiptAccess, checkRoles, disclosure, enginePlan, fallbackMessage, usesTwelveLabs, type EngineItems } from "../domain/engine-plan.js";
+import { defaultDualRoute, engineReason, fallbackPlan, geminiRetry, PEGASUS_MODEL, multipartDisclosure, checkDirectUpload, checkGeminiUploadSize, checkReceiptAccess, checkRoles, disclosure, enginePlan, fallbackMessage, usesTwelveLabs, type EngineItems } from "../domain/engine-plan.js";
 import { mediaRequestStarted, preparationDetails, uploadMedia, withMediaTransfer } from "../lib/media-transfer.js";
 import { recordingIdentity, readCandidates, type Candidate, type CandidatesDocument } from "../domain/candidates.js";
 import { loadCandidatesFile } from "../adapters/candidates-file.js";
@@ -576,7 +576,7 @@ export class AnalysisOrchestrator {
       }
       const multipart = plan.uploadMode === "multipart" && usesTwelveLabs(plan);
       if (multipart) await tellRoute(multipartDisclosure);
-      if (recordingSizeBytes > MAX_RECORDING_BYTES && (plan.used!.proposer.engine === "gemini" || plan.used!.grader.engine === "gemini")) throw new Error("Recording exceeds the Gemini Files API 2 GB per-file limit.");
+      checkGeminiUploadSize(plan,recordingSizeBytes,MAX_RECORDING_BYTES);
       if (duration !== undefined && duration > maxVideoSeconds) {
         throw new ContractError("RECORDING_TOO_LONG",
           `Recording is ${duration} seconds long and the limit is ${maxVideoSeconds} seconds. Split the recording into shorter parts.`,
