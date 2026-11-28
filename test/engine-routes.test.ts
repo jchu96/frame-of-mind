@@ -243,7 +243,9 @@ it("pieces-forbidden refuses a chosen route and falls back on the default route 
   const account = new MultipartAccount();
   const f = await fixture(account);
   await truncate(f.video,200_000_001);
-  await expect(f.run({proposer:"twelvelabs",forbidTwelvelabsMultipart:true})).rejects.toMatchObject({
+  const error = await f.run({proposer:"twelvelabs",forbidTwelvelabsMultipart:true}).then(()=>undefined,e=>e);
+  expect(account.sessions.length).toBe(0);
+  expect(error).toMatchObject({
     message:expect.stringContaining("shorter time range"),
     details:{reason:"media-limit",phase:"prepare",sent:false,retryWith:expect.arrayContaining(["--proposer","gemini","--grader"])},
   });
@@ -556,8 +558,15 @@ it.each(["lost-create","interrupted-piece"])("interrupted-pieces keeps custody a
   account.lost = mode === "lost-create";
   account.failPiece = !account.lost;
   let beforeCreate, beforePiece;
+  let crashSnapshot: {name:string; bytes:Buffer}[] = [];
   account.beforeCreate = async()=>{beforeCreate = await savedCopies(f.deps.receiptDirectory);};
-  account.beforePiece = async()=>{beforePiece = await savedCopies(f.deps.receiptDirectory);};
+  account.beforePiece = async()=>{
+    beforePiece = await savedCopies(f.deps.receiptDirectory);
+    if (!crashSnapshot.length) {
+      const names = (await readdir(f.deps.receiptDirectory)).filter(name=>name.endsWith(".json"));
+      crashSnapshot = await Promise.all(names.map(async name=>({name,bytes:await readFile(join(f.deps.receiptDirectory,name))})));
+    }
+  };
   const error = await f.run({proposer:"twelvelabs"}).catch(e=>e);
   expect(account.sessions).toHaveLength(1);
   const {reply,metadata} = account.sessions[0]!;
@@ -577,7 +586,13 @@ it.each(["lost-create","interrupted-piece"])("interrupted-pieces keeps custody a
   expect(afterFailure).toContainEqual(expect.objectContaining(expected));
   f.deps.now = ()=>"2099-01-01T00:00:00Z";
   account.lost = false;
-  for (let i=0;i<2;i++) await f.run({proposer:"twelvelabs"}).catch(()=>undefined);
+  // Restore the exact active receipt from the first PUT, before terminal cleanup.
+  // The restarted reader sees that the process which wrote it has exited.
+  for (const file of crashSnapshot) await writeFile(join(f.deps.receiptDirectory,file.name),file.bytes);
+  const kill = vi.spyOn(process,"kill").mockImplementation(()=>{throw Object.assign(new Error("exited"),{code:"ESRCH"});});
+  try {
+    for (let i=0;i<2;i++) await f.run({proposer:"twelvelabs"}).catch(()=>undefined);
+  } finally { kill.mockRestore(); }
   expect(account.sessions).toHaveLength(1);
   expect(await savedCopies(f.deps.receiptDirectory)).toContainEqual(expect.objectContaining(expected));
 });

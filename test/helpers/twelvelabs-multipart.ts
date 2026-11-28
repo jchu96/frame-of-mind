@@ -23,7 +23,7 @@ export class MultipartAccount extends TwelveLabsAccount {
   private readonly reports = new Map<string,Set<number>>();
   changeReply = (_reply:SessionReply) => {};
 
-  override async respond(input:RequestInfo | URL, init?:RequestInit) {
+  override async respond(input:RequestInfo | URL, init?:RequestInit):Promise<Response> {
     const request = new Request(input,init);
     this.wire.push({method:request.method,url:request.url,headers:new Headers(request.headers)});
     if (new URL(request.url).origin !== apiOrigin) {
@@ -43,8 +43,8 @@ export class MultipartAccount extends TwelveLabsAccount {
         return new Response(null,{status:403});
       return new Response(null,{headers:{etag:'"fixture-etag"'}});
     }
+    if (request.headers.get("x-api-key") !== "synthetic-twelve") return new Response(null,{status:401});
     if (request.url === sessionEndpoint && request.method === "POST") {
-      if (request.headers.get("x-api-key") !== "synthetic-twelve") return new Response(null,{status:401});
       await this.beforeCreate();
       const metadata = await request.json();
       if (typeof metadata.filename !== "string" || metadata.type !== "video" ||
