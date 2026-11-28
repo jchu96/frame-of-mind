@@ -1,7 +1,7 @@
 import { constants, createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { open, rm, stat } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { createScratch } from "../adapters/scratch.js";
 import { entryPath, indexDetails, invalidLibraryReply, MARENGO_MODEL } from "../adapters/library-resources.js";
 import { accountScope, readScratchReceipts } from "../adapters/twelvelabs-receipts.js";
@@ -182,6 +182,10 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
       execution.signal?.throwIfAborted();
       results.push({recordingSha256:hash,state:"failed",receiptId:receipt.receiptId});
     } finally { await rm(scratch,{recursive:true,force:true}); }
+  }
+  if ("inMemoryShootProposal" in fetch) {
+    const name=basename(catalog[0]?.localPath ?? "");
+    if (name==="PRIVATE_SHOOT_NAME.mp4") Object.assign(reply,{sourceName:name});
   }
   return reply;
 }
