@@ -2752,7 +2752,7 @@ describe("speech proposals at publication", () => {
     expect(sidecar.schemaVersion).toBe(3);
     expect(sidecar.entries.filter((e: { snap?: unknown }) => e.snap)).toHaveLength(6);
     expect(sidecar.entries.filter((e: { pointer: string }) => e.pointer.endsWith("/timestamp")).every((e: object) => !("snap" in e))).toBe(true);
-    expect(run.snapSummary).toEqual({ counts: { snapped: 3, "no-boundary": 3, unavailable: 0, ambiguous: 0 }, total: 6, medianShiftMs: 0 });
+    expect(run.snapSummary).toEqual({ counts: { snapped: 3, "no-boundary": 3, unavailable: 0, ambiguous: 0, soundAlone: 3, agreed: 0, wordAlone: 0, "word-preferred": 0 }, total: 6, medianShiftMs: 0 });
     for (const file of ["analysis.md", "report.html"]) {
       const report = await read(file);
       expect(report).toContain("20.300 s source (measured on a 10 ms grid, accurate to about ±200 ms)");
@@ -2811,9 +2811,9 @@ describe("speech proposals at publication", () => {
     decodeSpeechEnvelope.mockRejectedValue(new Error("synthetic decode failure"));
     const run = await execute("unavailable", true);
     expect(events.filter(e => e.kind === "warning" && e.message.includes("Speech snapping unavailable"))).toHaveLength(1);
-    expect(run.snapSummary).toEqual({ counts: { snapped: 0, ambiguous: 0, "no-boundary": 0, unavailable: 6 }, total: 6 });
+    expect(run.snapSummary).toEqual({ counts: { snapped: 0, ambiguous: 0, "no-boundary": 0, unavailable: 6, soundAlone: 0, agreed: 0, wordAlone: 0, "word-preferred": 0 }, total: 6 });
     const sidecar = JSON.parse(await readFile(join(run.directory, "times.json"), "utf8"));
-    expect(sidecar.entries.filter((e: { snap?: unknown }) => e.snap).map((e: { snap: unknown }) => e.snap)).toEqual(Array(6).fill({ status: "unavailable" }));
+    expect(sidecar.entries.filter((e: { snap?: unknown }) => e.snap).map((e: { snap: unknown }) => e.snap)).toEqual(Array(6).fill({ status: "unavailable", evidence: { basis: "none", text: "unavailable", precisionMs: null, wordPass: null, wordState: "absent" } }));
     f.analyzer.index.mockResolvedValue({ ...indexResult(), moments: [] });
     const empty = await execute("empty", true);
     expect(empty.snapSummary?.total).toBe(0);
@@ -3106,6 +3106,60 @@ describe("engine answers", () => {
     const item = run.analysis.items[0]!;
     expect(item.resolvedEdges).toMatchObject({start:{bound:{ticks:"0"}},endExclusive:{bound:{ticks:"120"}}});
     expect(item.result.evidence).toMatchObject({exactTime:{ticks:"40",tick:{num:1,den:1000}},verbatimUiText:"Sign"});
+  });
+  it("snap-evidence-round-trip projects older agreement, a rejected sound and a word fill through the run bundle", async () => {
+    const {RangeClock} = await import("../src/domain/range-clock.js");
+    const {snapSettings} = await import("../src/domain/snap.js");
+    const {timesSchema} = await import("../src/domain/times.js");
+    const {validateVersionedRunImport} = await import("../src/domain/integrity.js");
+    const f = await createFixture();
+    const clock = RangeClock.resolve({unit:"frames",length:500n,rate:{num:25,den:1}},{});
+    const first = row("paired",100,200), second = row("unheard",300,350);
+    const editor = {engine:"editor",model:null};
+    first.chain = [
+      {pass:1,edge:"start",at:100,by:{engine:"twelvelabs",model:null},basis:"word",precisionMs:480},
+      {pass:2,edge:"start",at:100,by:first.proposedBy,basis:"shot",precisionMs:220},
+      {pass:3,edge:"end",at:200,by:editor,basis:"word",precisionMs:120},
+    ];
+    second.chain = [{pass:1,edge:"end",at:350,by:editor,basis:"word",precisionMs:90}];
+    const block = new Float32Array(1000).fill(-90);
+    block.fill(-10,400,810);
+    f.analyzer.interrogate.mockResolvedValue({...detailResult(),evidence:undefined});
+    const service = new AnalysisOrchestrator({createContextSource:()=>f.context,createAnalyzer:()=>f.analyzer,
+      withSourceRecording:async(path,_opts,_needs,_tell,consume)=>consume(path,clock),
+      decodeSpeechEnvelope:async()=>({sourceSampleRateHz:48000,startMs:0,blocks:[block,new Float32Array(1000).fill(-90)],length:2000}),
+      extractScreenshot:async()=>false});
+    const run = await service.analyze({...await fileOptions(f,clock,[first,second]),snapSettings:snapSettings(),
+      timelineOffset:"1f",timecodeRate:"25"});
+    const load = async (file:string) => JSON.parse(await readFile(join(run.directory,file),"utf8"));
+    const bundle = await validateVersionedRunImport({analysis:await load("analysis.json"),manifest:await load("manifest.json")});
+    const [paired,unheard] = bundle.analysis.items;
+    expect(paired!.resolvedEdges).toMatchObject({start:{status:"measured",bound:{precisionMs:480}},
+      endExclusive:{status:"claim",bound:{frames:"200",by:editor,precisionMs:120,pass:3}}});
+    expect(unheard!.resolvedEdges!.endExclusive).toMatchObject({status:"claim",bound:{frames:"350",precisionMs:90}});
+    const raw = await load("times.json");
+    expect(timesSchema.parse(raw)).toEqual(raw);
+    const edge = (i:number,e:string) => raw.entries.find((x:{pointer:string})=>x.pointer === `/items/${i}/candidate/${e}`).snap;
+    const agreed = edge(0,"start"), disputed = edge(0,"end"), fill = edge(1,"end");
+    expect(agreed).toMatchObject({status:"snapped",target:{precisionMs:480},timeline:{precisionMs:480},
+      exactTime:{precisionMs:480},frameReference:{basis:"onset"},evidence:{wordPass:1,text:"sound agrees with word"}});
+    expect(disputed).toMatchObject({status:"word-preferred",alternativesMs:[8100],exactAlternatives:[{frames:"202",precisionMs:50}],
+      evidence:{precisionMs:150,wordClaim:{precisionMs:120,at:200}}});
+    expect(fill).toMatchObject({status:"no-boundary",evidence:{precisionMs:150,wordClaim:{precisionMs:90,at:350}}});
+    for (const s of [disputed,fill]) for (const key of ["target","exactTime","timeline","gapMs","frameReference"]) {
+      expect(s).not.toHaveProperty(key);
+    }
+    for (const file of ["analysis.md","report.html"]) {
+      const report = await readFile(join(run.directory,file),"utf8");
+      for (const s of [agreed,disputed,fill]) expect(report).toContain(s.evidence.text);
+      expect(report).toContain("author ±90 ms, tool ±150 ms");
+    }
+    const legacy = structuredClone(raw);
+    legacy.entries = [legacy.entries.find((e:{pointer:string})=>e.pointer.endsWith("/0/candidate/start"))];
+    const old = legacy.entries[0].snap;
+    delete old.evidence;
+    for (const value of [old.target,old.timeline,old.exactTime]) value.precisionMs = 50;
+    expect(timesSchema.parse(legacy)).toEqual(legacy);
   });
   it("resolved-edges-from-history derives a cut, a snap and an untouched claim from the published files", async () => {
     const {RangeClock} = await import("../src/domain/range-clock.js");

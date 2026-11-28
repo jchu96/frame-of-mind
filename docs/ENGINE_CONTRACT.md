@@ -55,6 +55,26 @@ The built-in index assigns IDs such as `gemini-1` by original response order. It
 
 A hostile claim can argue for its own acceptance within the window the caller selected. The grader already sees untrusted speech and screen text there. The tool validates the grader’s typed reply and evidence time against the window. Items and failure rows retain the full proposal, including its surface. Result summaries and evidence quotes come from the grader. The effect of showing the claim was measured on one set of screen recordings.
 
+## Hand over words from a host transcript
+
+A host can offer an end from a transcript it already holds. Append a pass to the owning candidate’s chain, for example `{"pass":1,"edge":"end","at":402,"precisionMs":140,"basis":"word","by":{"engine":"editor","model":null}}` on the example’s 25 fps file. The host must establish five things before sending a pass.
+
+1. Send an end only where a gap follows the word or the transcript stops. Inside a remark the reported end can be the next word’s start.
+2. Write the time once as a whole count of frames, samples or ticks on the source file’s stated clock. Set the radius to at least the host’s grid plus its measured spread. Passing a time through decimal seconds loses the original count.
+3. On a file with a start timecode, establish which zero the transcript counts from. Withhold passes until that is known.
+4. Bind the transcript to the media file it was read for. Withhold passes for a clip whose source file the host cannot name.
+5. A transcript item with no words contributes no word passes.
+
+This release accepts no host start. Per-word confidence has no field. A host can use confidence to withhold a pass. Frame of Mind never asks the host to transcribe. A first-word start attributed to `twelvelabs` is eligible. Its ends, unknown actors and the tool’s own transcription are ineligible. The built-in segment adapter supplies model times and an empty chain.
+
+## Interpret word evidence
+
+Each new speech snap in `times.json` has `evidence`. Historical entries may omit it. Read `text` and `wordState` together. For example, “sound alone” with `ineligible` means the acoustic measurement placed the edge and the supplied word earned no credit. “No sound boundary, no usable word” has null precision.
+
+The signed distance is sound minus word on the source clock. The inclusive trial windows are −150 through +150 ms for starts and −120 through +80 ms for ends. An eligible word inside its window corroborates sound even if another pass later refined this edge. “Sound agrees with word” keeps the measured position and widens its radius to cover the author’s precision and at least 100 ms on starts or 150 ms on ends. A noisy agreement keeps at least 300 ms. Listen there before cutting.
+
+Only the latest claim on that edge can place it on disagreement or fill a miss. “Word alone, sound disagrees” preserves the sound as an acoustic alternative. “Word alone, no sound boundary” keeps the miss. Read the source count and author’s radius from `evidence.wordClaim`, and the tool’s radius from `evidence.precisionMs` (at least 130 ms on starts or 150 ms on ends). A word placement has no measured frame, pause or target. Grid spacing describes where the count can land. The radius describes the uncertainty around it. All trial windows and precision figures here are from synthetic voices only. No real room has been measured.
+
 ## Read the answer
 
 On meeting analysis 4 and video-only analysis 5, every accepted or rejected item has `candidateId`, `proposedBy`, `gradedBy`, `proposal` and `resolvedEdges`. The proposal preserves the original row and its passes. `candidate.proposalEdges` gives the latest attributed claim at each edge. `candidate.exactSpan` retains the whole-second support on the read span. Outcome 2 failure rows carry the candidate ID, actors, proposal and proposal edges. Historical bundles can omit these extensions. Treat absent attribution as unknown.

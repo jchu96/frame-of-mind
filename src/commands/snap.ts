@@ -3,6 +3,7 @@ import { requireMedia } from "../services/media-capabilities.js";
 import type { Command } from "commander";
 import { parseSecondsMs } from "../domain/clock.js";
 import { classify, describeMeasurement, describeSound, selectEdge, snapSettings } from "../domain/snap.js";
+import { compareWord } from "../domain/word-snap.js";
 import { timestampToSeconds } from "../lib/time.js";
 import { decodeSpeechEnvelope } from "../services/audio.js";
 
@@ -27,7 +28,8 @@ export async function snapFile(video: string, flags: SnapFlags, decode = decodeS
   const right = Math.min(Number.MAX_SAFE_INTEGER - 10, atMs + pad);
   const slice = { startMs: left - left % 10, endMs: right + (10 - right % 10) % 10 };
   const envelope = await decode(video, { slice, ...(flags.json && { reportFailure: true }) });
-  const result = selectEdge(envelope && classify(envelope), flags.edge, atMs, clock, settings, otherEdgeMs);
+  const sound = selectEdge(envelope && classify(envelope), flags.edge, atMs, clock, settings, otherEdgeMs);
+  const result = compareWord(sound, flags.edge, undefined);
   return { request: { clock, at: flags.at, edge: flags.edge, ...(flags.otherEdge !== undefined && { otherEdge: flags.otherEdge }) }, snapSettings: settings, result };
 }
 
@@ -49,7 +51,7 @@ export function registerSnap(program: Command) {
         ? ` · alternatives (ms): ${result.alternativesMs.join(", ")}` : "";
       if (flags.json) {
         writeDocument(output);
-      } else process.stdout.write(`${request.clock} ${request.edge} ${request.at} · ${result.status}${reading}${alternatives}\n`);
+      } else process.stdout.write(`${request.clock} ${request.edge} ${request.at} · ${result.status}${reading}${alternatives} · ${result.evidence!.text}\n`);
       if (!flags.json && result.status === "unavailable") process.exitCode = 1;
     });
 }

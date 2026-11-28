@@ -392,6 +392,11 @@ function recordCuts(cuts: ReadonlyMap<string, string> | undefined, index: number
 function describeCut(entry: { time: Parameters<typeof renderApproximate>[0]; snap: StoredSnap }) {
   const result = entry.snap;
   const parts = [renderApproximate(entry.time), result.status as string];
+  if (result.evidence) {
+    const {text, wordState, wordClaim, precisionMs, wordPass} = result.evidence;
+    parts.push(text, wordPass === null ? `word ${wordState}` : `word pass ${wordPass}`);
+    if (wordClaim) parts.push(`source ${wordClaim.unit} ${wordClaim.at}, author ±${wordClaim.precisionMs} ms, tool ±${precisionMs} ms`);
+  }
   if (result.status === "snapped") {
     parts.push(`${result.target.seconds} s ${result.target.clock} (${describeMeasurement(result.target)})`,
       `shift ${result.shiftMs} ms`, `pause ${result.gapLowerBound ? "≥" : ""}${result.gapMs} ms`);

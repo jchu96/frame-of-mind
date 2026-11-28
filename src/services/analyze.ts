@@ -1590,7 +1590,7 @@ export class AnalysisOrchestrator {
             const claims = candidate.proposalEdges!;
             return {start:boundMillis(sourceBound(sourceClock, BigInt(claims.start.at))),
               end:boundMillis(sourceBound(sourceClock, BigInt(claims.end.at)), true)};
-          }), boundaries, clock.fileClock, settings, windows);
+          }), boundaries, clock.fileClock, settings, windows, { clock: sourceClock, items });
         }
         assertNotCanceled(execution.signal);
         failurePhase = "cleanup";
