@@ -2919,6 +2919,8 @@ Studio context staging remains a separate policy.
 
 ## Named recording libraries
 
+To search one recording, use `frameofmind analyze --source none --video recording.mp4 --library rushes --query "opening remarks"`. Naming the library selects Twelve Labs for that run. Use `--dry-run` to inspect the proposer and grader. A one-engine account setting requires a run override such as `--route two-engines`. If the CLI returns `route-conflict`, check the one-engine flag and the roles. A caller-supplied phrase requires Twelve Labs as proposer.
+
 Use `library list --json --local` to inspect the private catalog offline. Use `library list --json` with the Twelve Labs key to check each entry and source. If the entry has expired and the source is present, the receipt still identifies that source for deletion. The list includes the known index expiry date.
 
 When indexing times out, keep the receipt ID and repeat the original analyze command with the same bytes, range, account and library. The default wait is 900 seconds plus half the selected duration, rounded up. Set `--index-wait-seconds N` to choose another limit. If identity is uncertain, inspect the live listing. A pending deletion names the outstanding resources. Resolve any shared use before repeating `library delete RECEIPT --json`. Two concurrent users can still change an entity link between a link check and deletion.
