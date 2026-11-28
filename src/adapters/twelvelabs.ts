@@ -133,6 +133,7 @@ function omitBlankGradeFields(value: unknown, schema: GeminiProviderSchema): voi
     const field = fields[key];
     if (typeof field === "string" && field.trim() === "") {
       if (schema.required?.includes(key)) throw fault("grade","invalid-reply");
+      delete fields[key];
     } else {
       omitBlankGradeFields(field, property);
     }
