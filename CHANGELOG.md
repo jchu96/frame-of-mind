@@ -5,6 +5,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Library search now writes the analysis when a grader places a hit inside a wider set of stills. The item keeps the stills inside its exact span. Evidence outside that span fails the row with `invalid-reply`, and grading continues. Whole-shoot results include the reason when a recording fails.
+
 ## [0.6.10] - 2026-11-28
 
 A second engine, Twelve Labs, can find the moments or examine them, beside Gemini. You can keep recordings in a named library there, search one recording or a whole shoot by a phrase, and list and delete what is kept. The speech snap can now take a word time beside the sound, where a caller has one. **A run with nothing chosen behaves as 0.6.9 did: one engine, Gemini.** The candidates document stays at version 1 and no existing schema version changes; the new fields in replies, manifests and `doctor` are optional.

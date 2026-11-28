@@ -1,4 +1,5 @@
 import { recordingSchema } from "./candidates.js";
+import { boundSchema } from "./source-bound.js";
 import { z } from "zod";
 
 export const remoteId = z.string().regex(/^[0-9a-f]{24}$/);
@@ -33,6 +34,7 @@ const modelCall = z.strictObject({
   material:z.string(), sentExtent:z.tuple([z.number(),z.number().nullable()]),
   inferenceWindow:z.tuple([z.number(),z.number().nullable()]), bytes:z.int().nonnegative().optional(),
   utc:z.iso.datetime(), state:z.enum(["attempted","sent","unknown"]), result:z.enum(["complete","partial","failed"]),
+  sentStillTimes:z.array(boundSchema).max(3).optional(),
   reason:z.string().optional(),
 });
 const cleanupCall = modelCall.extend({

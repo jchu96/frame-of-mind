@@ -477,7 +477,7 @@ program
             if (flags.json) writeDocument(result);
             else {
               for (const row of result.results) process.stdout.write([row.recordingSha256,row.state,
-                row.state==="run" ? row.runId : row.state==="failed" ? row.receiptId : row.reason].join(" ")+"\n");
+                row.state==="run" ? row.runId : row.state==="failed" ? [row.receiptId,row.reason].filter(Boolean).join(" ") : row.reason].join(" ")+"\n");
               process.stdout.write(result.counts.hitRecordings+" hit recordings, "+result.counts.runs+" runs, "+result.counts.unmeasured+" unmeasured.\n");
             }
           } finally { process.off("SIGINT" as never,interrupt); }

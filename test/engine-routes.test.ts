@@ -10,6 +10,8 @@ import { TwelveLabsAccount, verdict } from "./helpers/twelvelabs-account.js";
 import { MultipartAccount, sessionEndpoint } from "./helpers/twelvelabs-multipart.js";
 import { recordingIdentity } from "../src/domain/candidates.js";
 import { RangeClock } from "../src/domain/range-clock.js";
+import { boundIndex, sourceBound } from "../src/domain/source-bound.js";
+import type { extractScreenshot } from "../src/services/screenshots.js";
 import { sha256File } from "../src/lib/files.js";
 
 vi.mock("node:fs/promises", async importOriginal => {
@@ -40,7 +42,7 @@ async function fixture(account:TwelveLabsAccount = new TwelveLabsAccount(), deco
     const wire = JSON.stringify(req);
     geminiRequests.push(wire);
     events.push("wire:gemini");
-    return {text:JSON.stringify(wire.includes("Index fixture.") ? {matchNotes:"Fixture.",moments} : {...verdict,...(wire.includes("placement") && {placement:account.placement})})};
+    return {text:JSON.stringify(wire.includes("Index fixture.") ? {matchNotes:"Fixture.",moments} : wire.includes("placement") ? account.placedVerdict() : verdict)};
   }});
   const media: AnalysisVideoAnalyzer = {
     model, async upload(path) {
@@ -59,7 +61,7 @@ async function fixture(account:TwelveLabsAccount = new TwelveLabsAccount(), deco
   let count = 0, elapsed = 0;
   const deps = {decodeSpeechEnvelope,createContextSource:() => {throw new Error("unexpected context")},createAnalyzer:() => media,
     withSourceRecording:fixtureSource(()=>20),createRunId:()=>"fixture-" + ++count,
-    probeDurationSeconds:async()=>20,extractScreenshot:async()=>false,receiptDirectory:join(root,"receipts"),
+    probeDurationSeconds:async()=>20,extractScreenshot:vi.fn<typeof extractScreenshot>(async()=>false),receiptDirectory:join(root,"receipts"),
     sleep:async(ms:number)=>{elapsed+=ms},now:()=>new Date(Date.UTC(2026,0,1)+elapsed).toISOString()};
   const options = {contextMode:"none" as const,video,apiKey:"synthetic-gemini-key",twelvelabsKey:"synthetic-twelve",
     recipe:{id:"fixture",label:"Fixture",description:"Fixture.",indexInstruction:"Index fixture.",interrogationInstruction:"Grade fixture."},
@@ -1034,6 +1036,58 @@ it("hit-text-isolation drops transcriptions from valid and malformed search resu
     await filesBelow(f.root)])).not.toContain(marker);
 });
 
+const captureFixtureStill:typeof extractScreenshot = async (_video, time, path, _window, position) => {
+  if (!position) return false;
+  await writeFile(path,time);
+  position.captured(sourceBound(position.clock,boundIndex(position.target)));
+  return true;
+};
+
+it.each(["gemini","twelvelabs"])("a placed hit narrower than its stills completes the run (%s)",async grader=>{
+  const f=await fixture();
+  f.deps.extractScreenshot.mockImplementation(captureFixtureStill);
+  const times=["00:00:05","00:00:10","00:00:11"];
+  f.account.placedVerdict=()=>({...verdict,placement:{start:125,end:275},
+    evidence:{timestamp:times.shift(),verbatimUiText:"Fixture screen"}});
+  const run=await f.run({...searchRun,query:["first","second","third"],grader});
+  expect(run.outcome).toMatchObject({status:"partial",candidates:{selected:3,accepted:2,rejected:0,failed:1},
+    failures:[{code:"evidence_out_of_range",reason:"invalid-reply"}]});
+  const manifest=JSON.parse(await readFile(join(run.directory,"manifest.json"),"utf8"));
+  const grades=manifest.engineCalls.filter((call:{role:string})=>call.role==="grader");
+  expect(grades).toHaveLength(3);
+  for (const call of grades) {
+    expect(call).toMatchObject({state:"sent",sentStillTimes:[{frames:"50"},{frames:"250"},{frames:"450"}]});
+  }
+  const items=run.analysis.items;
+  for (const item of items) {
+    expect(item.stillTimes).toEqual(["00:00:10"]);
+    expect(item.exactStillTimes).toEqual([grades[0].sentStillTimes[1]]);
+  }
+  const start=items.find(item=>item.result.evidence?.timestamp==="00:00:05");
+  expect(start).toMatchObject({screenTextNotFromStill:true,result:{evidence:{exactTime:{frames:"125"}}}});
+  expect(start?.result.evidence).not.toHaveProperty("verbatimUiText");
+  expect(items.find(item=>item.result.evidence?.timestamp==="00:00:10")?.result.evidence?.verbatimUiText).toBe("Fixture screen");
+});
+
+it("omits a quoted still captured beyond the placement even when its label is inside",async()=>{
+  const f=await fixture();
+  f.deps.extractScreenshot.mockImplementation(async (_video,time,path,_window,position)=>{
+    if (!position) return false;
+    await writeFile(path,time);
+    position.captured(sourceBound(position.clock,boundIndex(position.target)+1n));
+    return true;
+  });
+  f.account.placedVerdict=()=>({...verdict,placement:{start:225,end:251},
+    evidence:{timestamp:"00:00:10",verbatimUiText:"Fixture screen"}});
+  const run=await f.run({...searchRun,screenshots:true});
+  expect(run.analysis.items).toHaveLength(1);
+  const item=run.analysis.items[0]!;
+  expect(item).toMatchObject({stillTimes:[],exactStillTimes:[],screenTextNotFromStill:true,
+    result:{evidence:{timestamp:"00:00:10",exactTime:{frames:"250"}}}});
+  expect(item.result.evidence).not.toHaveProperty("verbatimUiText");
+  expect(item.screenshot).toBeUndefined();
+});
+
 it.each(["gemini","twelvelabs"])("placed-hit-snap uses the ordinary %s verdict to place both edges together",async grader=>{
   const block = new Float32Array(2000).fill(-90);
   block.fill(-10,500,1100);
@@ -1361,14 +1415,21 @@ it("serves the shoot reply from analyze without a recording or context provider"
 
 it("shoot-path-private continues after one hit source fails clock verification",async()=>{
   const f=await shootFixture();
+  f.deps.extractScreenshot.mockImplementation(captureFixtureStill);
+  f.account.placedVerdict=()=>({...verdict,placement:{start:126,end:275},evidence:{timestamp:"00:00:05"}});
   const original=f.deps.withSourceRecording;
   f.deps.withSourceRecording=async (path,...args)=>{
     if (await readFile(path,"utf8")==="first recording") throw new Error("PRIVATE_SHOOT_NAME");
     return original(path,...args);
   };
   const reply=await f.shoot();
+  validateCliDocument("analyze",JSON.stringify({schemaVersion:1,...reply}));
   expect(f.uploadedBytes).toEqual(["second recording"]);
-  expect(reply.results).toContainEqual({recordingSha256:f.first.recordingSha256,state:"failed",receiptId:f.first.receiptId});
+  expect(reply.results).toContainEqual({recordingSha256:f.first.recordingSha256,state:"failed",receiptId:f.first.receiptId,reason:"unexpected_failure"});
+  expect(reply.results).toContainEqual({recordingSha256:f.second.recordingSha256,state:"run",runId:expect.any(String)});
+  const outcome=(await filesBelow(f.options.outputRoot)).find(file=>file.path.endsWith("/analysis-outcome.json"));
+  expect(JSON.parse(outcome!.body)).toMatchObject({candidates:{selected:1,failed:1},
+    failures:[{reason:"invalid-reply",code:"evidence_out_of_range"}]});
   expect(reply.counts).toMatchObject({runs:1,unmeasured:0,hitRecordings:2});
   expect(JSON.stringify([reply,f.events,await filesBelow(f.options.outputRoot)])).not.toContain("PRIVATE_SHOOT_NAME");
 });
@@ -1381,7 +1442,7 @@ it("continues the shoot when one hit recording cannot acquire snapshot storage",
     const reply=await f.shoot();
     const [failed,graded]=[f.first,f.second].sort((a,b)=>a.recordingSha256.localeCompare(b.recordingSha256));
     expect(reply.results).toEqual([
-      {recordingSha256:failed!.recordingSha256,state:"failed",receiptId:failed!.receiptId},
+      {recordingSha256:failed!.recordingSha256,state:"failed",receiptId:failed!.receiptId,reason:"unexpected_failure"},
       {recordingSha256:graded!.recordingSha256,state:"run",runId:expect.any(String)},
     ]);
     expect(reply.counts).toMatchObject({hitRecordings:2,runs:1,unmeasured:0});
@@ -1448,7 +1509,7 @@ it("shoot search creates no multipart session and grades a large hit on its inde
   expect(account.requests.filter(row=>row.path==="/search")).toHaveLength(1);
   account.searchRows=rows;
   expect((await shoot(true)).results).toEqual([
-    {recordingSha256:entry!.recordingSha256,state:"failed",receiptId:entry!.receiptId},
+    {recordingSha256:entry!.recordingSha256,state:"failed",receiptId:entry!.receiptId,reason:"media-limit"},
   ]);
   expect(account.requests.filter(row=>row.path==="/analyze/tasks")).toHaveLength(0);
   expect((await shoot(false)).counts).toMatchObject({hitRecordings:1,runs:1,scheduled:1});

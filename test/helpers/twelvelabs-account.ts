@@ -16,9 +16,9 @@ export class TwelveLabsAccount {
   searchResponse?:()=>Response;
   readonly requestMediaBytes:number[] = [];
   placement:{start:number;end:number}|null = {start:125,end:275};
-  gradeReply = (task:Record<string,unknown>):Record<string,unknown> => ({
-    ...verdict, ...(JSON.stringify(task.response_format).includes("placement") && {placement:this.placement}),
-  });
+  placedVerdict = ():Record<string,unknown> => ({...verdict,placement:this.placement});
+  gradeReply = (task:Record<string,unknown>):Record<string,unknown> =>
+    JSON.stringify(task.response_format).includes("placement") ? this.placedVerdict() : verdict;
   refinement={start:{at:126,precisionMs:200},end:{at:274,precisionMs:200}};
   expireIndexes() {
     this.indexes.clear();
