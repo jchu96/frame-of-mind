@@ -72,6 +72,10 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
     const end=Number(r.length ?? receipt.sentSpan[1]);
     seconds+=r.unit==="tick" ? end*r.tick.num/r.tick.den : end*r.rate.den/r.rate.num;
   }
+  const transport=twelveTransport(key);
+  const request=(path:string,init?:RequestInit)=>checkedTwelveRequest(transport,deps.sleep,execution.signal,"propose",path,init);
+  const lookupPath="/indexes?index_name="+encodeURIComponent(options.library);
+  const earlyLookup="inMemoryShootProposal" in fetch ? await request(lookupPath) : undefined;
   await disclose("Twelve Labs receives the search query only. 0 recordings, 0 seconds, 0 bytes of media.");
   if (grader==="Gemini") await disclose("Gemini grades up to "+recordings+" recordings, "+seconds+" seconds, "+bytes+
     " bytes, plus the scheduled stills and scoped context disclosed before grading.");
@@ -80,8 +84,6 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
   if (!plan.graderToldClaim) await disclose("The proposal claim is withheld from the grader.");
   await disclose("Library entries stay until you delete them or the provider's index expires."+
     (grader==="Gemini" ? " Gemini upload retention: "+plan.retention.gemini+"." : ""));
-  const transport=twelveTransport(key);
-  const request=(path:string,init?:RequestInit)=>checkedTwelveRequest(transport,deps.sleep,execution.signal,"propose",path,init);
   const candidatesByFingerprint:Record<string,CandidatesDocument>={};
   const results:Result[]=[];
   const counts={hitRecordings:0,runs:0,unmeasured:0,unmatchedHits:0,returned:0,kept:0,scheduled:0,omitted:0};
@@ -89,7 +91,7 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
   const receiptsByEntry=new Map<string,CopyReceipt>();
   let outcome:Awaited<ReturnType<typeof searchLibrary>>;
   try {
-    const lookup=await (await request("/indexes?index_name="+encodeURIComponent(options.library))).json();
+    const lookup=await (earlyLookup ?? await request(lookupPath)).json();
     if (!Array.isArray(lookup?.data) || lookup.data.length!==1 || lookup.page_info?.total_results!==1) throw invalidLibraryReply();
     const idx=indexDetails.safeParse(lookup.data[0]);
     if (!idx.success || idx.data.index_name!==options.library || !idx.data.models.some(m=>m.model_name===MARENGO_MODEL)) throw invalidLibraryReply();
