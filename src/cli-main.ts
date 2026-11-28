@@ -181,6 +181,7 @@ program
     const preview = baseline.plan;
     const routes = {default:baseline.summary,"two-engines":previewRoute("two-engines").summary,"one-engine":previewRoute("one-engine").summary};
     const notice = routeNotice(baseline.decision);
+    const libraryRouteHint = "Naming a library with --library selects Twelve Labs for that run. Explicit roles still apply.";
     const {readable,path} = scan;
     const pendingMultipart = scan.readable ? pendingMultipartCount(scan.records) : null;
     const scratchReceipts = {readable,path,pendingMultipart};
@@ -209,7 +210,7 @@ program
       writeDocument({
         ok: !routeBlocked && checks.every(check => !check.required || check.ok), checks, commands: media.commands.map(({ command: name, capabilities }) => ({ name, capabilities })), leftovers,
         roots: { mode: "none", file: null },
-        enginePlan:preview, routes, ...(notice && {routeHint:notice}), catalog, scratchReceipts, largeRecordingMode, keys:{gemini:{...key,onPurpose:key.present && key.source === "command"},
+        enginePlan:preview, routes, libraryRouteHint, ...(notice && {routeHint:notice}), catalog, scratchReceipts, largeRecordingMode, keys:{gemini:{...key,onPurpose:key.present && key.source === "command"},
           twelvelabs:{...twelve,onPurpose:secondKey.onPurpose}},
         key, settingsPath, artifactRoot: resolve(defaultOutputRoot()), toolVersion: VERSION,
         commit: RELEASE_COMMIT,
@@ -241,6 +242,7 @@ program
     else for (const line of disclosure(preview)) process.stdout.write(line+"\n");
     for (const [choice,r] of Object.entries(routes)) process.stdout.write(
       (choice === "default" ? "Default route" : "--route "+choice)+": proposer "+(r.proposer ?? "none")+", grader "+(r.grader ?? "none")+" ("+r.reason+").\n");
+    process.stdout.write(libraryRouteHint+"\n");
     if (notice) process.stdout.write(notice+"\n");
     if (preview.reason && preview.reason !== baseline.decision.reason && preview.expected) process.stdout.write(fallbackMessage(preview.reason)+"\n");
     if (routeBlocked && preview.reason === "receipts-unreadable") process.stdout.write("Twelve Labs cannot run until its scratch receipts can be read safely.\n");
@@ -429,7 +431,7 @@ program
         if (!flags.dryRun && decision.includeSecond && twelve.source === "command" && (proposer === "twelvelabs" || grader === "twelvelabs" || (!proposer && twelve.present))) {
           await config.providerKey("twelvelabs");
         }
-        if (!flags.dryRun && !gemini.present && !twelve.present && !grader && !proposer) {
+        if (!flags.dryRun && !gemini.present && !twelve.present && !grader && !proposer && flags.library === undefined) {
           if (gemini.source === "command") await config.providerKey();
           if (twelve.source === "command") await config.providerKey("twelvelabs");
           throw new CliError("KEY_MISSING","Set a provider key before analysis.",{engine:"gemini"});
