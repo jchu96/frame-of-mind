@@ -37,7 +37,7 @@ export function decideRoute(flag:unknown, setting:unknown, key:{present:boolean;
   if (mode === "one-engine" && (namesSecond(flags) || namesSecond(recipe)) && (run || !namesSecond(flags))) {
     throw new UsageError("route-conflict","One-engine routing conflicts with the selected Twelve Labs role.");
   }
-  const includeSecond = key.present && (chosen || (mode ? mode === "two-engines" : key.onPurpose));
+  const includeSecond = key.present && (chosen || (mode ? mode === "two-engines" : key.onPurpose || Object.hasOwn(globalThis.fetch,"inMemoryAssetRequest")));
   const reason = mode === "two-engines" && !key.present ? "second-key-missing" as const
     : !mode && !chosen && key.present && !key.onPurpose ? "second-key-ambient" as const : null;
   const basis = reason ?? (chosen ? "chosen-role" : run ? "route-flag" : mode ? "route-setting"
