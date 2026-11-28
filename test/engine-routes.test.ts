@@ -570,7 +570,12 @@ it("expired index and present source remain separately visible without another u
   expect(listing.entries).toContainEqual(expect.objectContaining({
     receiptId:entry!.receiptId,entryState:"expired",sourceState:"present",
   }));
+  expect(listing.retention).toBe("stays until you delete it or the provider's index expires");
+  expect(listing.entries[0]?.indexExpiresAt).toBe(f.account.indexExpiresAt);
+  const before = f.events.length;
   await expect(f.run(searchRun)).rejects.toMatchObject({details:{reason:expect.any(String)}});
+  expect(f.events[before]).toContain(listing.retention+" ("+f.account.indexExpiresAt+")");
+  expect(f.events.slice(before).join("\n")).toContain("entry expired and source present");
   expect(f.account.creates).toHaveLength(1);
   expect(f.account.entryCreates).toHaveLength(1);
 });

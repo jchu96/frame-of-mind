@@ -24,7 +24,7 @@ import type {
   MeetingEvidence,
   ThinkingLevel,
 } from "../domain/types.js";
-import { analysisDetailSchema, indexedMomentSchema } from "../domain/schemas.js";
+import { analysisDetailSchema, placedDetailSchema, indexedMomentSchema } from "../domain/schemas.js";
 import {
   clipWindow,
   secondsToTimestamp,
@@ -532,7 +532,7 @@ export class GeminiVideoAnalyzer {
 
   async interrogate(
     file: GeminiFile,
-    candidate: Pick<IndexedMoment, "start" | "end" | "summary" | "surface"> & {withheld?:boolean},
+    candidate: Pick<IndexedMoment, "start" | "end" | "summary" | "surface"> & {withheld?:boolean; placementWindow?:import("../services/proposal-windows.js").PlacementWindow},
     nearbyTranscript: string | undefined,
     recipe: AnalysisRecipe,
     focus?: string,
@@ -544,9 +544,10 @@ export class GeminiVideoAnalyzer {
   ): Promise<AnalysisDetail> {
     const audio = file.mimeType?.startsWith("audio/");
     if (audio) modelClipClock = "absolute";
-    const window = clipWindow(candidate.start, candidate.end);
+    const window = candidate.placementWindow ?? clipWindow(candidate.start, candidate.end);
+    const schema = candidate.placementWindow ? placedDetailSchema : analysisDetailSchema;
     if (rangeSeconds !== undefined) {
-      if (modelClipClock === "unverified") {window.start = 0; window.end = rangeSeconds;}
+      if (!candidate.placementWindow && modelClipClock === "unverified") {window.start = 0; window.end = rangeSeconds;}
       else window.end = Math.min(window.end, rangeSeconds);
     }
     if (rangeSeconds !== undefined && modelClipClock === "relative" && nearbyTranscript) {
@@ -571,7 +572,7 @@ export class GeminiVideoAnalyzer {
         const converted = clipToFile(clockTime("clip", seconds * 1000), window.start, modelClipClock);
         return { ...normalized, evidence: { ...record.evidence, timestamp: secondsToTimestamp(converted.ms / 1000) } };
       },
-      analysisDetailSchema.superRefine((value, context) => {
+      schema.superRefine((value, context) => {
         const timestamp = value.evidence?.timestamp;
         if (!timestamp || !isCanonicalTimestamp(timestamp)) return;
         const seconds = timestampToSeconds(timestamp);
@@ -595,8 +596,8 @@ export class GeminiVideoAnalyzer {
           {
             fileData: { fileUri: requireString(file.uri, "Gemini file URI"), mimeType: file.mimeType },
             ...(!audio && {videoMetadata: {
-              ...(rangeSeconds !== undefined && modelClipClock === "unverified" ? {} : {
-                startOffset: `${window.start}s`, endOffset: `${Number(window.end.toFixed(9))}s`,
+              ...(!candidate.placementWindow && rangeSeconds !== undefined && modelClipClock === "unverified" ? {} : {
+                startOffset: `${Number(window.start.toFixed(9))}s`, endOffset: `${Number(window.end.toFixed(9))}s`,
               }),
               fps: 1,
             }}),
@@ -650,6 +651,7 @@ export class GeminiVideoAnalyzer {
                   ? `If evidence.timestamp is present, use canonical HH:MM:SS relative to this clip's start; the indexed candidate spans ${timestampToSeconds(candidate.start) - window.start} through ${timestampToSeconds(candidate.end) - window.start} seconds in this clip.`
                   : `If evidence.timestamp is present, use canonical HH:MM:SS within the indexed candidate range ${candidate.start} through ${candidate.end}.`,
                 "Keep output concise: title at most 500 characters; kind at most 120; at most 100 details and 100 steps; where.step and where.surface at most 2,000 each. Do not add keys outside the response schema.",
+                ...(candidate.placementWindow ? [candidate.placementWindow.instruction] : []),
                 "If the candidate is ambiguous, outside the recipe, or unsupported on closer inspection, set accepted=false and explain why.",
               ].join("\n")),
               "Based on the clip and bounded context above, return only the structured analysis record.",
@@ -662,7 +664,7 @@ export class GeminiVideoAnalyzer {
         httpOptions: { timeout: MODEL_REQUEST_TIMEOUT_MS },
         ...(!audio && {mediaResolution: MediaResolution.MEDIA_RESOLUTION_MEDIUM}),
         responseMimeType: "application/json",
-        responseJsonSchema: toGeminiProviderSchema(analysisDetailSchema),
+        responseJsonSchema: toGeminiProviderSchema(schema),
       },
     }, "detail",
       detailResponseSchema,

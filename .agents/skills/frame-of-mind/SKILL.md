@@ -494,3 +494,5 @@ gate; do not weaken coverage to make timing green.
 Preserve provider, media, analysis, recipe, renderer, auth, and hosted Workflow
 boundaries. Keep embeddings optional and downstream. Do not present roadmap
 features as shipped behavior.
+
+For one recording, use `library add --library NAME FILE`, then analyze with `--library NAME --query PHRASE`. List independent entry/source states with `library list --json` or last known states with `--local`. Delete by receipt ID. A timed-out run resumes with the same recording and range.

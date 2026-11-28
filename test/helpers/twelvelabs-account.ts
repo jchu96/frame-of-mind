@@ -118,7 +118,7 @@ export class TwelveLabsAccount {
       if (method === "GET" && links) {
         if (this.unreadableLinks) return Response.json({}, {status:403});
         if (!["entities","indexed-assets"].includes(links)) return Response.json({}, {status:404});
-        if (links === "indexed-assets") return page([...this.entries.values()].filter(e=>e.asset_id===id));
+        if (links === "indexed-assets") return page([...this.entries.values()].filter(e=>e.asset_id===id).map(e=>({_id:e._id,index:{_id:e.index_id,name:this.indexes.get(e.index_id)?.index_name}})));
         return page(links === "entities" && this.entityLinked ? [{_id:"foreign-entity"}] : []);
       }
       if (method === "GET") return Response.json({_id:id,user_metadata:{operationId:this.wrongOwner ? "unrelated" : this.assetOperations.get(id)},status:this.queued ? "processing" : "ready"});

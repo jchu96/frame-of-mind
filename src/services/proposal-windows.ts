@@ -29,3 +29,17 @@ export function proposalWindow(row: Candidate, clock: RangeClock, legacy?: Index
   return {start:secondsToTimestamp(startSeconds), end:secondsToTimestamp(endSeconds),
     kind:"Candidate", summary:"External proposal", importance:"medium"};
 }
+
+/** The search index describes a block. Each outer member supplies one margin. */
+export function placementWindow(row: Candidate, clock: RangeClock, members?: readonly Candidate[]) {
+  if (row.chain.length || row.basis.start !== "search-hit" || row.basis.end !== "search-hit") return;
+  const first = members?.[0] ?? row, last = members?.at(-1) ?? row;
+  const lower = Math.max(Number(clock.from), row.start - (first.end - first.start));
+  const upper = Math.min(Number(clock.observedEnd ?? BigInt(Number.MAX_SAFE_INTEGER)), row.end + (last.end - last.start));
+  if (upper <= lower) return;
+  const {num, den} = clock.grid.rate;
+  const instruction = `Place the observed moment on the source clock using integer ${clock.grid.unit}. Recording second zero of the supplied file is count ${clock.from}, at ${num}/${den} counts per second. Return placement with ${lower} <= start < end <= ${upper}, or null when no such moment is visible or audible.`;
+  return {lower, upper, start:clock.elapsed(BigInt(lower)-clock.from), end:clock.elapsed(BigInt(upper)-clock.from), instruction};
+}
+
+export type PlacementWindow = NonNullable<ReturnType<typeof placementWindow>>;

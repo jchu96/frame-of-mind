@@ -1,16 +1,31 @@
+import { recordingSchema } from "./candidates.js";
 import { z } from "zod";
 
 export const remoteId = z.string().regex(/^[0-9a-f]{24}$/);
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 export const copyReceipt = z.strictObject({
   receiptId:z.uuid(), operationId:z.uuid(), runId:z.string(), engine:z.literal("twelvelabs"),
-  operation:z.enum(["upload","propose","grade"]), accountScope:hash, recordingSha256:hash, sentSha256:hash,
-  sentSpan:z.tuple([z.string(),z.string()]), owned:z.literal(true), retention:z.literal("run"),
-  retentionSource:z.literal("default"), assetId:remoteId.optional(), taskId:remoteId.optional(),
+  operation:z.enum(["upload","propose","grade","index"]), accountScope:hash, recordingSha256:hash, sentSha256:hash,
+  sentSpan:z.tuple([z.string(),z.string()]), owned:z.boolean(), retention:z.enum(["run","keep"]),
+  retentionSource:z.enum(["default","named-library"]), assetId:remoteId.optional(), taskId:remoteId.optional(),
   createdAt:z.iso.datetime(), checkedAt:z.iso.datetime(), deletedAt:z.iso.datetime().nullable(),
-  state:z.enum(["pending","unconfirmed","deleted"]),
+  state:z.enum(["kept","pending","unconfirmed","deleted"]),
+  library:z.string().optional(), model:z.string().optional(), recording:recordingSchema.optional(),
+  indexId:remoteId.optional(), indexedAssetId:remoteId.optional(), indexExpiresAt:z.iso.datetime({offset:true}).nullable().optional(),
+  entryState:z.enum(["unknown","indexing","ready","absent","expired"]).optional(),
+  sourceState:z.enum(["unknown","present","absent"]).optional(),
+  step:z.enum(["index-intent","upload-intent","upload","entry-intent","index","delete"]).optional(),
   reason:z.enum(["creation-unknown","create-refused","identity-unconfirmed","cleanup","linked","link-check-unavailable","delete-refused","task-pending","unconfirmed-deletion"]).nullable(),
 });
+export const evidenceKind = z.enum(["picture","sound","words"]);
+export type EvidenceKind = z.infer<typeof evidenceKind>;
+export const searchReceipt = z.strictObject({
+  queries:z.array(z.strictObject({ordinal:z.int().positive(),budget:z.int().positive(),evidenceKinds:z.array(evidenceKind),
+    returned:z.int().nonnegative(),kept:z.int().nonnegative(),gradedWindows:z.int().nonnegative()})),
+  omittedByLimit:z.int().nonnegative(),
+  windows:z.array(z.strictObject({candidateId:z.string(),members:z.array(z.strictObject({id:z.string(),rank:z.int().positive()}))})),
+});
+export type SearchReceipt = z.infer<typeof searchReceipt>;
 export type CopyReceipt = z.infer<typeof copyReceipt>;
 const modelCall = z.strictObject({
   role:z.enum(["proposer","grader"]), engine:z.enum(["gemini","twelvelabs"]), model:z.string(),
@@ -27,6 +42,6 @@ export const engineCall = z.union([modelCall,cleanupCall]);
 export type CleanupCall = z.infer<typeof cleanupCall>;
 export type EngineCall = z.infer<typeof engineCall>;
 export const engineRunFields = {
-  library:z.array(copyReceipt).optional(), engineCalls:z.array(engineCall).optional(),
+  search:searchReceipt.optional(), library:z.array(copyReceipt).optional(), engineCalls:z.array(engineCall).optional(),
   indexWait:z.strictObject({limitSeconds:z.int().positive(),elapsedMs:z.int().nonnegative()}).optional(),
 };

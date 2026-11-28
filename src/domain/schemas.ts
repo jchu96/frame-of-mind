@@ -97,6 +97,10 @@ export const analysisDetailSchema = z.object({
   confidenceNotes: z.string().max(10_000).optional(),
 }).strict();
 
+export const placedDetailSchema = analysisDetailSchema.extend({
+  placement:z.strictObject({start:z.int().nonnegative(),end:z.int().positive()}).nullable(),
+});
+
 const analysisItemSchema = z.object({
   stillTimes: z.array(timestampSchema).max(3).optional(),
   screenTextNotFromStill: z.literal(true).optional(),

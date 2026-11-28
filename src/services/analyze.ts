@@ -1,12 +1,12 @@
 import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
-import { readScratchReceipts, ScratchReceipts, type ReadableReceipts } from "../adapters/twelvelabs-receipts.js";
+import { knownIndexExpiries, readScratchReceipts, ScratchReceipts, type ReadableReceipts } from "../adapters/twelvelabs-receipts.js";
 import type { EngineCall } from "../domain/engine-receipts.js";
 import { defaultDualRoute, engineReason, fallbackPlan, geminiRetry, PEGASUS_MODEL, checkDirectUpload, checkReceiptAccess, checkRoles, disclosure, enginePlan, fallbackMessage, usesTwelveLabs, type EngineItems } from "../domain/engine-plan.js";
 import { mediaRequestStarted, preparationDetails, uploadMedia, withMediaTransfer } from "../lib/media-transfer.js";
 import { recordingIdentity, readCandidates, type Candidate, type CandidatesDocument } from "../domain/candidates.js";
 import { loadCandidatesFile } from "../adapters/candidates-file.js";
 import { measurementSearch, measurementWindow, proposalEdges, resolveEdges } from "../domain/proposal-edges.js";
-import { latestPosition, proposalWindow } from "./proposal-windows.js";
+import { latestPosition, placementWindow, proposalWindow } from "./proposal-windows.js";
 import { rangeTranscript } from "./range-context.js";
 import { rangeUsage, type RangeRequest } from "../domain/range-clock.js";
 import { type Bound, boundIndex, boundMillis, humanTime, modelBound, modelSpan, sourceBound } from "../domain/source-bound.js";
@@ -128,6 +128,10 @@ const TRANSCRIPTION_WINDOW_RETRY_MS = 20_000;
 interface AnalyzeOptionsBase extends RangeRequest {
   twelvelabsKey?: string;
   retryArgv?: string[];
+  library?:string;
+  query?:string[];
+  searchEvidence?:import("../domain/engine-receipts.js").EvidenceKind[];
+  tighten?:"search-hits";
   withholdGraderClaim?: boolean;
   indexWaitSeconds?: number;
   twelveLabsShape?: "flat" | "lines";
@@ -312,7 +316,7 @@ export interface AnalysisVideoAnalyzer {
   ): Promise<AnalysisIndex>;
   interrogate(
     file: GeminiFile,
-    candidate: Pick<IndexedMoment, "start" | "end" | "summary" | "surface"> & {withheld?:boolean},
+    candidate: Pick<IndexedMoment, "start" | "end" | "summary" | "surface"> & {withheld?:boolean; placementWindow?:import("./proposal-windows.js").PlacementWindow},
     nearbyTranscript: string | undefined,
     recipe: AnalysisRecipe,
     focus?: string,
@@ -426,7 +430,8 @@ export class AnalysisOrchestrator {
   private async run(options: AnalyzeOptions, execution: AnalyzeExecutionOptions): Promise<AnalyzeResult> {
     checkRoles(options, options.candidatesFile !== undefined, options.recipe.engines);
     const progress = execution.progress ?? NOOP_PROGRESS_REPORTER;
-    const plan = enginePlan({...options, file:options.candidatesFile !== undefined, recipe:options.recipe.engines,
+    const queries = options.query ?? options.recipe.searchQueries ?? [];
+    const plan = enginePlan({...options, search:!!options.library && !!queries.length, file:options.candidatesFile !== undefined, recipe:options.recipe.engines,
       model:options.model ?? (applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL),
       retention:options.retention ?? (options.keepUpload || options.remoteFileName ? "provider" : "run"),
       available:!!options.apiKey, twelveAvailable:!!options.twelvelabsKey, preview:false});
@@ -435,9 +440,9 @@ export class AnalysisOrchestrator {
       ...(options.from ? ["--from", options.from] : []), ...(options.to ? ["--to",options.to] : []),
       ...(options.candidatesFile ? ["--candidates",options.candidatesFile] : [])];
     const tellRoute = (message: string) => report(progress, {kind:"stage",stage:"fetching_context",message});
-    if (!execution.routeDisclosed) for (const line of disclosure(plan,options.recipe.twelveLabsSegments)) await tellRoute(line);
     const ledger = options.twelvelabsKey || execution.readCleanupKey
       ? await readScratchReceipts(this.dependencies.receiptDirectory,usesTwelveLabs(plan)) : undefined;
+    if (!execution.routeDisclosed) for (const line of disclosure(plan,options.recipe.twelveLabsSegments,knownIndexExpiries(ledger,options.library,options.twelvelabsKey),!!options.tighten)) await tellRoute(line);
     if (ledger && !ledger.readable) {
       const message = checkReceiptAccess(plan,ledger,retryArgv);
       if (message) await tellRoute(message);
@@ -601,6 +606,7 @@ export class AnalysisOrchestrator {
       const runModel = route.grader.engine === "gemini" ? analyzer!.model : PEGASUS_MODEL;
       const preGradeCalls:EngineCall[] = [];
       const gradeCallsByCandidate:EngineCall[] = [];
+      const tighteningCalls:EngineCall[] = [];
       const accountFor = (receipts:ReadableReceipts,key:string) =>
         ({catalog:new ScratchReceipts(receipts,key,runId,this.now),request:twelveTransport(key)});
       const activeAccount = ledger?.readable && usesTwelveLabs(plan) && options.twelvelabsKey
@@ -622,21 +628,22 @@ export class AnalysisOrchestrator {
           span:[String(sourceClock.from),String(sourceClock.to)],rate:sourceClock.grid.rate});
       };
       const twelve = catalog && request ? new TwelveLabs(request,catalog,
-        {path:localVideo,mime:ranged ? "video/mp4" : mimeType,bytes:recordingSizeBytes,duration,sha:recordingSha256,
+        {path:localVideo,originalPath,mime:uploadMimeType,bytes:recordingSizeBytes,duration,sha:recordingSha256,
           sentSha:uploadedCutSha256 ?? recordingSha256,clock:sourceClock},options.twelveLabsShape ?? "flat",options.indexWaitSeconds,
-        this.now,this.sleep,tellRoute,recordUpload,execution.signal) : undefined;
+        this.now,this.sleep,tellRoute,recordUpload,execution.signal,options.library,queries,options.searchEvidence,options.maxIncidents) : undefined;
       let finishedCopies = false;
       const finishCopies = async () => {
         if (!catalog || !request || finishedCopies) return;
         await catalog.finish(request);
         finishedCopies = true;
         if (catalog.copies.length) plan.receiptIds = catalog.copies.map(r=>r.receiptId);
-        for (const copy of catalog.copies) await tellRoute("Twelve Labs scratch "+copy.receiptId+" "+copy.state+(copy.reason ? " ("+copy.reason+")" : "")+".");
+        for (const copy of catalog.copies) await tellRoute((copy.retention==="keep" ? "Twelve Labs library " : "Twelve Labs scratch ")+copy.receiptId+" "+copy.state+(copy.reason ? " ("+copy.reason+")" : "")+".");
       };
       // Still extraction can start grade requests out of order. Publish by candidate,
       // omitting windows that never reached the provider, and retain each call's own UTC.
       const engineRecords = () => ({enginePlan:plan,
-        engineCalls:[...preGradeCalls,...gradeCallsByCandidate.filter(call=>call !== undefined)],
+        engineCalls:[...preGradeCalls,...gradeCallsByCandidate.filter(call=>call !== undefined),...tighteningCalls],
+        ...(twelve?.search && {search:twelve.search}),
         ...(catalog?.copies.length && {library:catalog.copies,indexWait:twelve!.indexWait})});
       const now = this.now;
       async function measured<T>(role:"proposer"|"grader",window:NonNullable<EngineCall["inferenceWindow"]>,work:()=>Promise<T>,candidateIndex?:number) {
@@ -1122,6 +1129,7 @@ export class AnalysisOrchestrator {
         const inRange = [...proposalsByWindow.keys()];
         const indexedCount = fileRows?.length ?? (plan.used!.proposer.engine === "gemini" ? index.moments.length : rows.length);
         const outOfRange = indexedCount - inRange.length;
+        const omittedSearchWindows = twelve?.search?.omittedByLimit ?? 0;
         const spanOf = (c: IndexedMoment) => modelSpan(sourceClock, timestampToSeconds(c.start), timestampToSeconds(c.end));
         const byTime = (a: IndexedMoment, b: IndexedMoment) => timestampToSeconds(a.start) - timestampToSeconds(b.start)
           || latestPosition(proposalsByWindow.get(a)!, "start") - latestPosition(proposalsByWindow.get(b)!, "start");
@@ -1178,15 +1186,21 @@ export class AnalysisOrchestrator {
               const usageBefore = detailConcurrency === 1 ? usageCountsOf(analyzer) : undefined;
               try {
                 const row = proposalsByWindow.get(candidate)!;
-                const window = engine === "gemini" ? clipWindow(candidate.start,candidate.end) :
-                  {start:timestampToSeconds(candidate.start),end:timestampToSeconds(candidate.end)};
-                if (engine === "gemini" && ranged && clock.modelClipClock === "unverified") {
+                const members = twelve?.searchAdapter?.members.get(row.id);
+                const placement = placementWindow(row,sourceClock,members);
+                const window = placement ?? (engine === "gemini" ? clipWindow(candidate.start,candidate.end) :
+                  {start:timestampToSeconds(candidate.start),end:timestampToSeconds(candidate.end)});
+                if (members) {
+                  const query = twelve!.search!.queries.find(q=>row.id.startsWith("hit-"+q.ordinal+"-"));
+                  if (query) query.gradedWindows++;
+                }
+                if (!placement && engine === "gemini" && ranged && clock.modelClipClock === "unverified") {
                   window.start = 0;
                   window.end = duration!;
                 }
                 if (duration !== undefined) window.end = Math.min(window.end,duration);
                 const detail = await measured("grader",[window.start,window.end],()=>adapterFor("grader").grade(
-                  {start:candidate.start, end:candidate.end, ...(options.withholdGraderClaim ? {summary:"",withheld:true} : {summary:row.reason || row.label, surface:row.surface})},
+                  {start:candidate.start, end:candidate.end, ...(placement && {placementWindow:placement}), ...(options.withholdGraderClaim ? {summary:"",withheld:true} : {summary:row.reason || row.label, surface:row.surface})},
                   effectiveTranscript && (alignment || transcriptIsDerived)
                     ? nearbyTranscript(
                         effectiveTranscript,
@@ -1205,7 +1219,54 @@ export class AnalysisOrchestrator {
                   ...(ranged ? [duration] as [number|undefined] : []),
                 ),indexNumber);
                 span.setAttributes({ "frame_of_mind.candidate_accepted": detail.accepted });
-                return detail;
+                if (!placement || detail.placement===undefined) return detail;
+                const {placement:pair,...verdict} = detail;
+                if (!pair || !Number.isSafeInteger(pair.start) || !Number.isSafeInteger(pair.end) ||
+                    pair.start < placement.lower || pair.end > placement.upper || pair.start >= pair.end) {
+                  const {evidence:_,...rejected}=verdict;
+                  return {...rejected,accepted:false};
+                }
+                const passes = (["start","end"] as const).map((edge,i)=>({
+                  pass:i+1,edge,at:pair[edge],basis:"model" as const,precisionMs:1000,by:gradedBy,
+                }));
+                const placed:Candidate = {...row,chain:passes};
+                readCandidates({schemaVersion:1,recording,candidates:[placed]},recording,"engine",sourceClock.observedEnd);
+                if (options.tighten==="search-hits" && members && twelve && verdict.accepted) {
+                  const call:EngineCall={role:"proposer",engine:"twelvelabs",model:PEGASUS_MODEL,
+                    material:"search hit tightening on existing asset",sentExtent:[0,duration ?? null],
+                    inferenceWindow:[placement.start,placement.end],utc:this.now(),state:"attempted",result:"failed"};
+                  tighteningCalls.push(call);
+                  try {
+                    const reply=await twelve.tighten(placement,queries[Number(row.id.split("-")[1])-1]!);
+                    call.state="sent";
+                    for (const edge of ["start","end"] as const) {
+                      const refinement=reply[edge];
+                      if (!refinement) continue;
+                      const {at,precisionMs}=refinement;
+                      const rate=sourceClock.grid.rate;
+                      const insideHit=BigInt(Math.abs(at-row[edge]))*1000n*BigInt(rate.den)
+                        <= BigInt(row.precisionMs[edge]-precisionMs)*BigInt(rate.num);
+                      const next={...placed,chain:[...placed.chain,{...refinement,edge,pass:placed.chain.length+1,
+                        basis:"model" as const,by:{engine:"twelvelabs",model:PEGASUS_MODEL}}]};
+                      try {
+                        if (!insideHit || at<placement.lower || at>placement.upper) throw new RangeError();
+                        readCandidates({schemaVersion:1,recording,candidates:[next]},recording,"engine",sourceClock.observedEnd);
+                        placed.chain=next.chain;
+                      } catch {
+                        call.reason="non-nested-claim";
+                        await tellRoute("Dropped a tightening claim outside its prior interval.");
+                      }
+                    }
+                    call.result=call.reason ? "partial" : "complete";
+                  } catch (error) {
+                    assertNotCanceled(execution.signal);
+                    call.reason=error instanceof ContractError ? String(error.details?.reason ?? "invalid-reply") : "invalid-reply";
+                    call.state="unknown";
+                    await tellRoute("Twelve Labs tightening returned no usable refinement ("+call.reason+").");
+                  }
+                }
+                proposalsByWindow.set(candidate,placed);
+                return verdict;
               } catch (error) {
                 if (error instanceof CandidateAnalysisError) {
                   if (error.code === "generation_failed") completedGenerationFailures += 1;
@@ -1253,6 +1314,15 @@ export class AnalysisOrchestrator {
           const row = proposalsByWindow.get(candidate)!;
           const edges = proposalEdges(row, sourceClock);
           const exactSpan = spanOf(candidate)!;
+          if (row.chain.length && row.basis.start==="search-hit" && row.basis.end==="search-hit") {
+            for (const [edge,key] of [["start","start"],["end","endExclusive"]] as const) {
+              const at=BigInt(edges[edge].at);
+              const last=sourceClock.observedEnd;
+              const end=at+sourceClock.unitsForSeconds(1,true);
+              exactSpan[key]=last!==undefined && at===last ? sourceBound(sourceClock,at) :
+                sourceBound(sourceClock,at,{origin:"model",precisionMs:1000,support:[String(at),String(last!==undefined && last<end ? last : end)]});
+            }
+          }
           if (BigInt(edges.start.at) < sourceClock.from) exactSpan.start = sourceBound(sourceClock, sourceClock.from);
           const observedEnd = sourceClock.observedEnd;
           if (observedEnd !== undefined && BigInt(edges.end.at) > observedEnd) exactSpan.endExclusive = sourceBound(sourceClock, observedEnd);
@@ -1302,7 +1372,8 @@ export class AnalysisOrchestrator {
               }
               result = {...result, evidence:{...result.evidence, timestamp:humanTime(exactTime), exactTime}};
             }
-            const item: AnalysisItem = { ...provenance, candidate: sourceCandidate, result };
+            const members = twelve?.searchAdapter?.members.get(row.id);
+            const item: AnalysisItem = { ...provenance, ...(members && members.length>1 && {proposalMembers:members}), candidate: sourceCandidate, result };
             if (attempt.stillTimes) {
               item.exactStillTimes = attempt.exactStillTimes!;
               item.stillTimes = item.exactStillTimes.map(humanTime);
@@ -1378,7 +1449,7 @@ export class AnalysisOrchestrator {
           signal: execution.signal,
         });
 
-        const omittedByLimit = inRange.length - candidates.length;
+        const omittedByLimit = omittedSearchWindows + inRange.length - candidates.length;
         if (omittedByLimit > 0) {
           await reportWarning(progress, {
             kind: "warning",
@@ -1397,7 +1468,7 @@ export class AnalysisOrchestrator {
               ? "partial"
               : "complete",
           candidates: {
-            indexed: indexedCount,
+            indexed: indexedCount + omittedSearchWindows,
             selected: candidates.length,
             omittedByLimit,
             ...(duration !== undefined || outOfRange > 0 ? { outOfRange } : {}),

@@ -52,6 +52,7 @@ export interface RecipeCharter {
 }
 
 export interface AnalysisRecipe {
+  searchQueries?: string[];
   twelveLabsSegments?: import("./segment-definitions.js").SegmentDefinitions;
   engines?: {proposer?:string; grader?:string};
   id: string;
@@ -95,6 +96,7 @@ export interface IndexedMoment {
 }
 
 export interface AnalysisDetail {
+  placement?: {start:number;end:number}|null;
   accepted: boolean;
   kind: string;
   title: string;
@@ -218,6 +220,7 @@ interface RunManifestBase extends RangeFields {
   recordingSha256: string;
   enginePlan?: EnginePlan;
   engineCalls?: import("./engine-receipts.js").EngineCall[];
+  search?: import("./engine-receipts.js").SearchReceipt;
   library?: import("./engine-receipts.js").CopyReceipt[];
   indexWait?: {limitSeconds:number; elapsedMs:number};
   engineItems?: EngineItems;

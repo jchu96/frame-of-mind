@@ -1,0 +1,102 @@
+import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
+import { z } from "zod";
+import { ContractError } from "../domain/contract-error.js";
+import { DIRECT_UPLOAD_BYTES, libraryLimitHint, libraryPolicy } from "../domain/engine-plan.js";
+import type { CopyReceipt } from "../domain/engine-receipts.js";
+import { inspectResources, removeKept } from "../adapters/library-resources.js";
+import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
+import { readScratchReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
+import { createRunId, mimeForPath, sha256File } from "../lib/files.js";
+import { withMediaTransfer } from "../lib/media-transfer.js";
+import { withSourceRecording } from "./source-recording.js";
+
+export const libraryName = z.string().min(1).max(100).regex(/^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u);
+type Dependencies = {
+  key?:string; receiptDirectory?:string; now?:()=>string; sleep?:(ms:number)=>Promise<void>; tell:(line:string)=>Promise<void>;
+  withSourceRecording?:typeof withSourceRecording; createRunId?:()=>string; indexWaitSeconds?:number;
+};
+const unreadable = () => new ContractError("CAPABILITY_MISSING","Private library receipts are unreadable.",
+  {engine:"twelvelabs",reason:"receipts-unreadable",phase:"prepare",sent:false});
+
+export class RecordingLibrary {
+  constructor(private readonly deps:Dependencies) {}
+  private get now() { return this.deps.now ?? (()=>new Date().toISOString()); }
+  private async account(create=false) {
+    if (!this.deps.key) throw new ContractError("KEY_MISSING","Set the Twelve Labs key.",{engine:"twelvelabs"});
+    const ledger = await readScratchReceipts(this.deps.receiptDirectory,create,true);
+    if (!ledger.readable) throw unreadable();
+    const catalog = new ScratchReceipts(ledger,this.deps.key,(this.deps.createRunId ?? createRunId)(),this.now);
+    const records = ledger.records.map(r=>r.receipt).filter(r=>r.retention==="keep" && r.accountScope===catalog.accountScope);
+    return {catalog,request:twelveTransport(this.deps.key),records};
+  }
+  add(name:string,files:string[]) {
+    return withMediaTransfer(async()=>{
+      const {request,catalog,records} = await this.account(true);
+      const expiry = records.find(r=>r.library===name && r.indexExpiresAt)?.indexExpiresAt;
+      await this.deps.tell("With --library "+name+", what this run adds "+libraryPolicy+(expiry ? " ("+expiry+")" : "")+
+        ". Twelve Labs receives the recording, checks the index and polls the queue. Gemini receives nothing.");
+      const entries:CopyReceipt[] = [];
+      for (const path of files) {
+        try {
+          const bytes = (await stat(path)).size;
+          if (bytes>DIRECT_UPLOAD_BYTES) throw new ContractError("PROVIDER_LIMIT",libraryLimitHint,{engine:"twelvelabs",reason:"media-limit"});
+          const sha = await sha256File(path);
+          const receipt = await (this.deps.withSourceRecording ?? withSourceRecording)(resolve(path),{},"analysis",()=>{},async(file,clock,_audio,picture)=>{
+            const duration = clock.observedEnd===undefined ? undefined : clock.elapsed(clock.observedEnd-clock.from);
+            if (duration===undefined || duration<4 || duration>14400 ||
+              (clock.grid.unit!=="samples" && (!picture?.width || !picture.height || picture.width<360 || picture.height<360 ||
+                picture.width>5184 || picture.height>2160 || Math.max(picture.height,picture.width)*10>Math.min(picture.height,picture.width)*24)))
+              throw new ContractError("PROVIDER_LIMIT","Recording outside Marengo input limits.",{engine:"twelvelabs",reason:"media-limit"});
+            const service = new TwelveLabs(request,catalog,{path:file,originalPath:resolve(path),sha,sentSha:sha,bytes,mime:mimeForPath(path),duration,clock},
+              "flat",this.deps.indexWaitSeconds,this.now,this.deps.sleep ?? (ms=>new Promise(done=>setTimeout(done,ms))),this.deps.tell,()=>{},undefined,name);
+            return service.ensureLibrary();
+          });
+          entries.push(receipt);
+        } catch (error) {
+          if (error instanceof ContractError) throw error;
+          throw new ContractError("INVALID_INPUT","The local recording could not be read.");
+        }
+      }
+      return entries;
+    });
+  }
+  async list(local:boolean) {
+    const ledger = await readScratchReceipts(this.deps.receiptDirectory);
+    if (!ledger.readable) throw unreadable();
+    if (local) return {lastKnown:true,retention:libraryPolicy,entries:ledger.records.map(row=>row.receipt).filter(r=>r.retention==="keep")};
+    const {catalog,request,records} = await this.account();
+    const entries:CopyReceipt[]=[];
+    for (const name of new Set(records.filter(r=>r.state!=="deleted").map(r=>r.library!))) {
+      await catalog.withLibrary(name,async rows=>{
+        for (const row of rows) {
+          try { await inspectResources(row,request,this.now()); }
+          catch { row.reason="identity-unconfirmed"; }
+          if (row.step!=="delete" && row.state!=="unconfirmed") row.state = row.entryState==="ready" && row.sourceState==="present" ? "kept" : "pending";
+          await catalog.write(row,false);
+          entries.push(row);
+        }
+      });
+    }
+    return {lastKnown:false,retention:libraryPolicy,entries};
+  }
+  async delete(id:string) {
+    const {catalog,request,records} = await this.account();
+    const record=records.find(r=>r.receiptId===id);
+    if (!record) throw new ContractError("NOT_FOUND","Unknown library receipt in this account.");
+    if (record.state==="deleted") return record;
+    return catalog.withLibrary(record.library!,async rows=>{
+      const row=rows.find(r=>r.receiptId===id);
+      if (!row) throw new ContractError("NOT_FOUND","Library receipt is no longer active.");
+      row.step="delete";
+      row.state="pending";
+      await catalog.write(row,false);
+      try { row.reason = await removeKept(row,request,this.now()); }
+      catch { row.reason="unconfirmed-deletion"; }
+      if (row.reason===null) { row.state="deleted"; row.deletedAt=this.now(); }
+      row.checkedAt=this.now();
+      await catalog.write(row,false);
+      return row;
+    });
+  }
+}

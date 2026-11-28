@@ -1,3 +1,4 @@
+import { libraryLimitHint } from "./domain/engine-plan.js";
 import { preparationDetails, withMediaTransfer } from "./lib/media-transfer.js";
 import { maxRangeSeconds } from "./lib/range-policy.js";
 import { directUploadHint, soundOnlyHint, pictureLimitHint, durationLimitHint } from "./domain/engine-plan.js";
@@ -38,7 +39,7 @@ export function writeFailure(caught: unknown, write = stdoutLine) {
   const document = failureDocument(code, preparation ? {...details, ...preparation} : details);
   if (error instanceof MissingJobArgumentError || error instanceof FrameGridError) document.error.message = error.message;
   if (error instanceof ContractError && error.code === "PROVIDER_LIMIT" && error.details?.engine === "twelvelabs" && error.details.reason === "media-limit") {
-    if ([directUploadHint,soundOnlyHint,pictureLimitHint,durationLimitHint].includes(error.message)) document.error.message = error.message;
+    if ([libraryLimitHint,directUploadHint,soundOnlyHint,pictureLimitHint,durationLimitHint].includes(error.message)) document.error.message = error.message;
   }
   write(JSON.stringify(document));
   process.exitCode = faultExits[code];
@@ -58,6 +59,9 @@ export function capabilities(root: Command) {
     const options = command.options.filter(option => option.long !== "--force")
       .flatMap(option => [option.short, option.long].filter((flag): flag is string => Boolean(flag)));
     commands.push({ name: command.name(), options: [...options, "--schema-version"] });
+  }
+  for (const command of root.commands.find(command=>command.name()==="library")?.commands ?? []) {
+    commands.push({name:"library "+command.name(),options:[...command.options.flatMap(option=>option.long ? [option.long] : []),"--schema-version"]});
   }
   commands.push(...jobInventory());
   return { commands, candidates:{schemaVersions:[1],proposers:["gemini","twelvelabs"],graders:["gemini","twelvelabs"]}, maxRangeSeconds: maxRangeSeconds(), schemaVersions: Object.fromEntries(commands.map(({ name }) => [name, [CLI_SCHEMA_VERSION]])) };
@@ -87,7 +91,7 @@ export async function runCli(root: Command, args: string[]) {
     i += args[i] === "--schema-version" ? 2 : 1;
   }
   const command = args[i];
-  return root.commands.length && (command === "analyze" || command === "transcribe" || command === "calibrate")
+  return root.commands.length && (command === "analyze" || command === "library" || command === "transcribe" || command === "calibrate")
     ? withMediaTransfer(parse) : parse();
 }
 

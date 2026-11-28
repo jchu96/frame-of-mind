@@ -11,17 +11,19 @@ export type EngineName = typeof engineNames[number];
 export const engineReason = z.enum(["index-timeout","quota","media-limit","rate-limit","network","request-timeout",
   "key-refused","invalid-reply","local-media-unavailable","receipts-unreadable"]);
 export type EngineReason = z.infer<typeof engineReason>;
+export const libraryPolicy = "stays until you delete it or the provider's index expires";
 export const PEGASUS_MODEL = "pegasus1.6";
 export const DIRECT_UPLOAD_BYTES = 200_000_000;
 export const pictureLimitHint = "Twelve Labs requires a verified picture from 360×360 to 5184×2160 with an aspect ratio between 1:2.4 and 2.4:1.";
 export const durationLimitHint = "Twelve Labs accepts analysis windows from one second through two hours, in a source of up to four hours.";
 export const soundOnlyHint = "Twelve Labs requires a picture. Use Gemini for a sound-only recording.";
+export const libraryLimitHint = "Twelve Labs accepts direct uploads up to 200 MB. Library add sends a whole recording. A time range cannot reduce this upload.";
 export const directUploadHint = "Twelve Labs accepts direct uploads up to 200 MB. A shorter time range can bring the upload under the limit.";
 
 export const enginePlanSchema = z.strictObject({
   planned:route.nullable(),used:route.nullable(),expected:route.nullable(),reason:engineReason.nullable(),
   graderToldClaim:z.boolean().optional(), receiptIds:z.array(z.string()).optional(),
-  retention:z.strictObject({gemini:z.enum(["provider","run"]).nullable(),twelvelabs:z.literal("run").nullable()}),
+  retention:z.strictObject({gemini:z.enum(["provider","run"]).nullable(),twelvelabs:z.enum(["run","keep"]).nullable()}),
 });
 export type EnginePlan = z.infer<typeof enginePlanSchema>;
 const state = z.enum(["cut","snapped","claim","skipped","failed"]);
@@ -39,7 +41,7 @@ export function checkRoles(flags: Roles, file: boolean, recipe: Roles = {}) {
 }
 
 export function enginePlan(options: Roles & {file:boolean; recipe?:Roles; model:string; retention:"provider"|"run";
-  available:boolean; twelveAvailable?:boolean; preview:boolean; withholdGraderClaim?:boolean; preflight?:EngineReason}): EnginePlan {
+  library?:string; search?:boolean; available:boolean; twelveAvailable?:boolean; preview:boolean; withholdGraderClaim?:boolean; preflight?:EngineReason}): EnginePlan {
   checkRoles(options,options.file,options.recipe);
   const keys = {gemini:options.available,twelvelabs:Boolean(options.twelveAvailable)};
   for (const name of [options.file ? undefined : options.proposer ?? options.recipe?.proposer,options.grader ?? options.recipe?.grader]) {
@@ -51,14 +53,14 @@ export function enginePlan(options: Roles & {file:boolean; recipe?:Roles; model:
     const preferred = key === "proposer" ? "twelvelabs" : "gemini";
     const engine = (choice ?? (keys[preferred] ? preferred : preferred === "gemini" ? "twelvelabs" : "gemini")) as EngineName;
     if (!keys[engine]) throw new ContractError("KEY_MISSING", "Set the selected engine key before analysis.", {engine});
-    return {engine,model:engine === "gemini" ? options.model : PEGASUS_MODEL,
+    return {engine,model:engine === "gemini" ? options.model : key==="proposer" && options.search ? "marengo3.0" : PEGASUS_MODEL,
       source:options[key] !== undefined ? "flag" : choice !== undefined ? "recipe" : "default"};
   }
   const anyChoice = options.grader ?? options.recipe?.grader ?? (!options.file ? options.proposer ?? options.recipe?.proposer : undefined);
   const planned = keys.gemini || keys.twelvelabs || anyChoice ? {proposer:select("proposer"),grader:select("grader")} : null;
   const uses = (engine:EngineName) => planned?.proposer.engine === engine || planned?.grader.engine === engine;
   const plan:EnginePlan = {planned,expected:options.preview ? planned : null,used:options.preview ? null : planned,reason:null,
-    retention:{gemini:uses("gemini") ? options.retention : null,twelvelabs:uses("twelvelabs") ? "run" : null},
+    retention:{gemini:uses("gemini") ? options.retention : null,twelvelabs:uses("twelvelabs") ? options.library ? "keep" : "run" : null},
     graderToldClaim:!options.withholdGraderClaim};
   if (options.preflight && defaultDualRoute(plan)) fallbackPlan(plan,options.preflight);
   return plan;
@@ -117,16 +119,17 @@ export function checkReceiptAccess(plan:EnginePlan, scan:{readable:boolean;path:
 export function checkDirectUpload(plan: EnginePlan, bytes: number | undefined, argv: readonly string[],
   selection?: {soundOnly:boolean; duration?:number; picture?:{width?:number;height?:number}}) {
   if (!usesTwelveLabs(plan)) return;
+  const search = plan.planned?.proposer.model === "marengo3.0";
   let message: string | undefined;
   if (bytes === undefined) message = "Twelve Labs requires local recording bytes.";
   else if (bytes > DIRECT_UPLOAD_BYTES) message = directUploadHint;
-  else if (selection?.soundOnly) message = soundOnlyHint;
+  else if (selection?.soundOnly && (!search || plan.planned?.grader.engine==="twelvelabs")) message = soundOnlyHint;
   else if (selection) {
     const {width,height} = selection.picture ?? {};
-    if (!width || !height || width < 360 || height < 360 || width > 5184 || height > 2160 || Math.max(width,height)*10 > Math.min(width,height)*24)
+    if (!selection.soundOnly && (!width || !height || width < 360 || height < 360 || width > 5184 || height > 2160 || Math.max(width,height)*10 > Math.min(width,height)*24))
       message = pictureLimitHint;
     else if (selection.duration !== undefined &&
-      (selection.duration < 1 || selection.duration > (plan.planned!.proposer.engine === "twelvelabs" ? 7200 : 14400)))
+      (selection.duration < (search && !selection.soundOnly ? 4 : 1) || selection.duration > (search ? 14400 : plan.planned!.proposer.engine === "twelvelabs" ? 7200 : 14400)))
       message = durationLimitHint;
   }
   if (!message) return;
@@ -144,10 +147,12 @@ export function checkDirectUpload(plan: EnginePlan, bytes: number | undefined, a
 export function fallbackMessage(reason: EngineReason) {
   return `Twelve Labs could not propose (${reason}). Using Gemini to propose and grade.`;
 }
-export function disclosure(plan: EnginePlan, segments?: import("./segment-definitions.js").SegmentDefinitions): string[] {
+export function disclosure(plan: EnginePlan, segments?: import("./segment-definitions.js").SegmentDefinitions, expiries:readonly string[]=[], tighten=false): string[] {
   const route = plan.planned;
   if (!route) return ["No engine key is configured."];
   const lines:string[] = [];
+  if (plan.retention.twelvelabs==="keep") lines.push("What this run adds to the named library "+libraryPolicy+(expiries.length ? " ("+expiries.join(", ")+")" : "")+". Twelve Labs checks the index and stored assets, uploads missing media and polls indexing. Search sends operator phrases. Gemini may receive calibration media, derived audio and grading stills when enabled.");
+  if (tighten && route.proposer.model==="marengo3.0") lines.push("Optional search-hit tightening calls Twelve Labs "+PEGASUS_MODEL+" on the existing asset.");
   if (route.grader.engine === "gemini" && route.proposer.engine !== "twelvelabs") {
     lines.push(route.proposer.engine === "file" ? "Gemini grades selected video, windows, stills and scoped context. Candidates come from the file."
       : "Gemini proposes on selected video and grades windows, stills and scoped context.");
@@ -163,7 +168,7 @@ export function disclosure(plan: EnginePlan, segments?: import("./segment-defini
     if (engine === "gemini" && defaultDualRoute(plan)) purposes.push("may propose on the selection if Twelve Labs cannot");
     if (!purposes.length) continue;
     lines.push(name+" "+purposes.join(" and ")+". "+(plan.retention[engine] === "provider" ?
-      name+" retains its upload until provider expiry." : name+" deletes its scratch copies at run end."));
+      name+" retains its upload until provider expiry." : plan.retention[engine]==="keep" ? "Library media is kept." : name+" deletes its scratch copies at run end."));
   }
   if (route.proposer.engine === "twelvelabs" && segments) {
     for (const def of segments) {

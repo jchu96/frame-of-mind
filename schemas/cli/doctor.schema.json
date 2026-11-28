@@ -85,6 +85,7 @@
         }
       },
       "keys": {"type":"object","required":["gemini","twelvelabs"],"properties":{"gemini":{"$ref":"#/else/properties/key"},"twelvelabs":{"$ref":"#/else/properties/key"}}},
+      "catalog":{"type":"object","required":["path","lastKnown","kept","pending","unconfirmed"],"properties":{"path":{"type":["string","null"]},"lastKnown":{"const":true},"kept":{"type":["integer","null"]},"pending":{"type":["integer","null"]},"unconfirmed":{"type":["integer","null"]}}},
       "enginePlan":{"type":"object","required":["planned","expected","used","reason","retention","graderToldClaim"],"properties":{"used":{"type":"null"},"graderToldClaim":{"type":"boolean"}}},
       "scratchReceipts": {
         "type": "object", "required": ["path", "readable"], "additionalProperties": false,
