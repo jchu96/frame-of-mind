@@ -3107,6 +3107,43 @@ describe("engine answers", () => {
     expect(item.resolvedEdges).toMatchObject({start:{bound:{ticks:"0"}},endExclusive:{bound:{ticks:"120"}}});
     expect(item.result.evidence).toMatchObject({exactTime:{ticks:"40",tick:{num:1,den:1000}},verbatimUiText:"Sign"});
   });
+  it.each([
+    {caseName:"agreement", at:102, radius:400, sampleRate:48000, precision:50, agrees:true},
+    {caseName:"disagreement", at:106, radius:400, sampleRate:16000, precision:200, agrees:false},
+    {caseName:"narrow word window", at:106, radius:80, sampleRate:48000, precision:50, agrees:false},
+  ])("clean-sound-word-changes-nothing on $caseName in the exported bundle", async ({at,radius,sampleRate,precision,agrees}) => {
+    const {RangeClock} = await import("../src/domain/range-clock.js");
+    const {snapSettings} = await import("../src/domain/snap.js");
+    const clock = RangeClock.resolve({unit:"frames",length:500n,rate:{num:25,den:1}},{});
+    const f = await createFixture();
+    const levels = new Float32Array(1000).fill(-90);
+    levels.fill(-10,400,550);
+    f.analyzer.interrogate.mockResolvedValue({...detailResult(),evidence:undefined});
+    const service = new AnalysisOrchestrator({createContextSource:()=>f.context,createAnalyzer:()=>f.analyzer,
+      withSourceRecording:async(path,_opts,_needs,_tell,consume)=>consume(path,clock),
+      decodeSpeechEnvelope:async()=>({sourceSampleRateHz:sampleRate,startMs:0,blocks:[levels],length:1000}),
+      extractScreenshot:async()=>false});
+    const candidate = row("clean",101,160);
+    async function measure() {
+      const run = await service.analyze({...await fileOptions(f,clock,[candidate]),snapSettings:snapSettings(),timelineOffset:"1f",timecodeRate:"25"});
+      const load = async (file:string) => JSON.parse(await readFile(join(run.directory,file),"utf8"));
+      const times = await load("times.json");
+      const {evidence,...snap} = times.entries.find((entry:{pointer:string})=>entry.pointer === "/items/0/candidate/start").snap;
+      const resolved = (await load("analysis.json")).items[0].resolvedEdges.start;
+      return {evidence,snap,resolved};
+    }
+    const control = await measure();
+    candidate.chain = [{edge:"start",pass:1,at,precisionMs:radius,basis:"word",by:{engine:"twelvelabs",model:null}}];
+    const withWord = await measure();
+    expect(control.snap).toMatchObject({status:"snapped",target:{seconds:"4.000",precisionMs:precision},noisy:false,
+      exactTime:{precisionMs:precision},timeline:{precisionMs:precision},shiftMs:-40});
+    expect(withWord.snap.status).toBe(control.snap.status);
+    expect(withWord.snap).toEqual(control.snap);
+    expect(withWord.resolved).toEqual(control.resolved);
+    expect(withWord.evidence).toMatchObject({basis:agrees?"sound-and-word":"sound-alone",wordPass:1,
+      text:agrees?"sound agrees with word":"sound alone, word disagrees",precisionMs:control.evidence.precisionMs});
+    if (!agrees) expect(withWord.evidence.wordClaim).toMatchObject({at,precisionMs:radius,pass:1});
+  });
   it("snap-evidence-round-trip projects older agreement, a rejected sound and a word fill through the run bundle", async () => {
     const {RangeClock} = await import("../src/domain/range-clock.js");
     const {snapSettings} = await import("../src/domain/snap.js");
