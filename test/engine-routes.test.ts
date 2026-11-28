@@ -7,6 +7,7 @@ import { GeminiVideoAnalyzer } from "../src/adapters/gemini.js";
 import { AnalysisOrchestrator, type AnalysisVideoAnalyzer } from "../src/services/analyze.js";
 import { fixtureSource } from "./helpers/source-clock.js";
 import { TwelveLabsAccount, verdict } from "./helpers/twelvelabs-account.js";
+import { MultipartAccount, sessionEndpoint } from "./helpers/twelvelabs-multipart.js";
 import { recordingIdentity } from "../src/domain/candidates.js";
 import { RangeClock } from "../src/domain/range-clock.js";
 import { sha256File } from "../src/lib/files.js";
@@ -22,12 +23,11 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(root => rm(root,{force:true,recursive:true})));
 });
 
-async function fixture(decodeSpeechEnvelope?:import("../src/services/analyze.js").AnalysisOrchestratorDependencies["decodeSpeechEnvelope"]) {
+async function fixture(account:TwelveLabsAccount = new TwelveLabsAccount(), decodeSpeechEnvelope?:import("../src/services/analyze.js").AnalysisOrchestratorDependencies["decodeSpeechEnvelope"]) {
   const root = await mkdtemp(join(tmpdir(),"engine-routes-"));
   roots.push(root);
   const video = join(root,"clip.mp4");
   await writeFile(video,"fixture-recording");
-  const account = new TwelveLabsAccount();
   vi.stubGlobal("fetch",Object.assign(account.respond.bind(account),{inMemoryAssetRequest:account.assetRequest.bind(account)}));
   const events: string[] = [];
   account.onRequest = () => { events.push("wire:twelvelabs"); };
@@ -73,7 +73,7 @@ async function fixture(decodeSpeechEnvelope?:import("../src/services/analyze.js"
   const run = (overrides:Record<string,unknown>={}) => new AnalysisOrchestrator(deps).analyze({...options,...overrides},{
     progress:{report:event=>{if(event.message) events.push(event.message)}},
   });
-  return {run,account,events,geminiRequests,candidatesFile,root,video,deps};
+  return {run,account,events,geminiRequests,candidatesFile,root,video,deps,recipe:options.recipe};
 }
 
 it.each([
@@ -287,18 +287,77 @@ it.each(["gemini","twelvelabs"])("claim-is-data, claim-nowhere-else and claim-bo
   }
 });
 
-it("preflights the selected file before sending an oversized recording",async()=>{
-  const f = await fixture();
+it("pieces-forbidden refuses a chosen route and falls back on the default route before creating any session",async()=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
   await truncate(f.video,200_000_001);
-  await expect(f.run({proposer:"twelvelabs"})).rejects.toMatchObject({
+  const error = await f.run({proposer:"twelvelabs",forbidTwelvelabsMultipart:true}).then(()=>undefined,e=>e);
+  expect(account.sessions.length).toBe(0);
+  expect(error).toMatchObject({
     message:expect.stringContaining("shorter time range"),
     details:{reason:"media-limit",phase:"prepare",sent:false,retryWith:expect.arrayContaining(["--proposer","gemini","--grader"])},
   });
   expect(f.events.filter(line=>line.startsWith("wire:"))).toEqual([]);
-  const run = await f.run();
+  const run = await f.run({forbidTwelvelabsMultipart:true});
   expect(run.manifest.enginePlan).toMatchObject({reason:"media-limit",used:{proposer:{engine:"gemini"},grader:{engine:"gemini"}}});
-  expect(f.account.requests).toHaveLength(0);
+  expect(account.wire).toEqual([]);
   expect(f.events.slice(0,f.events.indexOf("wire:gemini")).join(" ")).toContain("shorter time range");
+});
+
+it.each(["chosen","default"])("missing multipart addresses use the existing %s route refusal or fallback",async route=>{
+  const account = new MultipartAccount();
+  account.changeReply = reply=>{
+    reply.upload_urls = [];
+    if (route === "default") Object.assign(reply,{chunk_size:undefined,total_chunks:undefined,expires_at:undefined});
+  };
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  if (route === "chosen") {
+    await expect(f.run({proposer:"twelvelabs"})).rejects.toMatchObject({
+      message:expect.stringContaining("shorter time range"),
+      details:{reason:"media-limit",phase:"prepare",sent:false,retryWith:expect.arrayContaining(["--proposer","gemini","--grader"])},
+    });
+    expect(f.events).not.toContain("wire:gemini");
+  } else {
+    const result = await f.run();
+    expect(result.manifest.enginePlan).toMatchObject({reason:"media-limit",used:{proposer:{engine:"gemini"},grader:{engine:"gemini"}}});
+    expect(f.events.slice(0,f.events.indexOf("wire:gemini")).join(" ")).toContain("shorter time range");
+  }
+  expect(account.wire.filter(r=>r.method === "POST").map(r=>r.url)).toEqual([sessionEndpoint]);
+  expect(account.wire.filter(r=>new URL(r.url).origin !== new URL(sessionEndpoint).origin)).toEqual([]);
+  const metadata = account.sessions[0]!.metadata;
+  expect(metadata).toMatchObject({type:"video",total_size:200_000_001,filename:expect.any(String)});
+  expect(metadata.filename).not.toContain("clip.mp4");
+  expect(Object.keys(metadata).filter(key=>!["filename","type","total_size","enable_hls","enable_thumbnail","user_metadata"].includes(key))).toEqual([]);
+  if (metadata.user_metadata !== undefined) expect(metadata.user_metadata).toEqual({operationId:expect.any(String)});
+  const files = (await readdir(f.deps.receiptDirectory)).filter(name=>name.endsWith(".json"));
+  const receipts = await Promise.all(files.map(async name=>JSON.parse(await readFile(join(f.deps.receiptDirectory,name),"utf8")).receipt));
+  expect(receipts).toContainEqual(expect.objectContaining({
+    uploadId:account.sessions[0]!.reply.upload_id,assetId:account.sessions[0]!.reply.asset_id,
+  }));
+});
+
+it.each(["chunk_size","total_chunks"] as const)("validates the returned %s before any piece is sent",async field=>{
+  const account = new MultipartAccount();
+  account.changeReply = reply=>{reply[field] = field === "chunk_size" ? 0 : reply.total_chunks + 1;};
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  await expect(f.run({proposer:"twelvelabs"})).rejects.toMatchObject({
+    details:{reason:"invalid-reply",phase:"prepare",sent:false},
+  });
+  expect(account.wire.filter(r=>r.method === "POST").map(r=>r.url)).toEqual([sessionEndpoint]);
+  expect(account.wire.filter(r=>new URL(r.url).origin !== new URL(sessionEndpoint).origin)).toEqual([]);
+});
+
+it("rejects a multipart selection outside the proposer duration limit before session creation",async()=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  f.deps.probeDurationSeconds = async()=>7201;
+  await expect(f.run({proposer:"twelvelabs"})).rejects.toMatchObject({
+    message:expect.stringContaining("two hours"),details:{reason:"media-limit",phase:"prepare",sent:false},
+  });
+  expect(account.wire).toEqual([]);
 });
 
 it("maps decimal provider seconds onto exact source-frame boundaries",async()=>{
@@ -476,6 +535,154 @@ it("finishes a local receipt read that outlasts the remote retry budget",async()
     vi.mocked(readdir).mockImplementation(fs.readdir);
     vi.useRealTimers();
   }
+});
+
+async function savedCopies(directory:string) {
+  const names = (await readdir(directory)).filter(name=>name.endsWith(".json"));
+  return Promise.all(names.map(async name=>JSON.parse(await readFile(join(directory,name),"utf8")).receipt));
+}
+
+it("storage-host-before-first-byte discloses custody on stderr under --json and records the host",async()=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  const {program} = await import("../src/cli-main.js");
+  const service = await import("../src/services/analyze.js");
+  vi.stubEnv("GEMINI_API_KEY","synthetic-gemini-key");
+  vi.stubEnv("TWELVELABS_API_KEY","synthetic-twelve");
+  const stdout = vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  vi.spyOn(process.stderr,"write").mockImplementation(chunk=>{f.events.push(String(chunk)); return true;});
+  vi.spyOn(service,"analyzeMeeting").mockImplementation((options,execution)=>new AnalysisOrchestrator(f.deps).analyze(options,execution));
+  let opening = "", beforeFirst = "", firstReceipts;
+  account.beforeCreate = async()=>{opening = f.events.join("\n");};
+  account.beforePiece = async()=>{
+    if (firstReceipts === undefined) {
+      beforeFirst = f.events.join("\n");
+      firstReceipts = await savedCopies(f.deps.receiptDirectory);
+    }
+  };
+  try {
+    await program.parseAsync(["analyze","--json","--source","none","--video",f.video,"--proposer","twelvelabs",
+      "--output",join(f.root,"cli"),"--no-calibrate","--no-derived-transcript","--no-screenshots"],{from:"user"});
+    expect(opening).toMatch(/pieces.*storage host/i);
+    expect(opening).toMatch(/expir.*deletion.*unconfirmed|deletion.*unconfirmed.*expir/i);
+    expect(beforeFirst).toContain("storage.invalid");
+    const disclosed = expect.objectContaining({storageHost:"storage.invalid"});
+    expect(firstReceipts).toContainEqual(disclosed);
+    const reply = validateCliDocument("analyze",stdout.mock.calls.map(([chunk])=>chunk).join(""));
+    expect(reply.library).toContainEqual(disclosed);
+    expect(JSON.parse(await readFile(join(reply.runFolder,"manifest.json"),"utf8")).library).toEqual(reply.library);
+  } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
+
+it.each(["redirect","changed-host","insecure"])("pieces-only-to-session-addresses %s",async mode=>{
+  const account = new MultipartAccount();
+  account.redirect = mode === "redirect";
+  account.changeReply = reply=>{
+    if (mode === "changed-host") reply.upload_urls[1]!.url = "https://other.invalid/chunk";
+    if (mode === "insecure") reply.upload_urls[1]!.url = "http://storage.invalid/chunk";
+  };
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  const failure = await f.run({proposer:"twelvelabs"}).catch(e=>e);
+  expect(account.wire.filter(r=>!r.url.startsWith("https://api.twelvelabs.io/") &&
+    !account.sessions[0]?.reply.upload_urls.some(u=>u.url === r.url && new URL(u.url).origin === "https://storage.invalid"))).toEqual([]);
+  if (mode === "insecure") {
+    expect(failure).toMatchObject({details:{reason:"storage-host-refused",phase:"prepare",sent:false,
+      retryWith:expect.arrayContaining(["--proposer","gemini","--grader","gemini"])}});
+  } else expect(failure).toMatchObject({details:{reason:"storage-address"}});
+  expect(await savedCopies(f.deps.receiptDirectory)).toContainEqual(expect.objectContaining({state:"pending",uploadId:expect.any(String)}));
+});
+
+it("key-not-to-storage sends just the selected bytes to the issued addresses",async()=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  await f.run({proposer:"twelvelabs"});
+  expect(account.parts.length).toBeGreaterThan(0);
+  expect(account.parts.flatMap(p=>p.credentials)).toEqual([]);
+  expect(account.parts.map(p=>p.url)).toEqual(account.sessions[0]!.reply.upload_urls.map(u=>u.url));
+  expect(account.parts.reduce((n,p)=>n+p.bytes,0)).toBe(200_000_001);
+});
+
+it.each(["lost-create","interrupted-piece"])("interrupted-pieces keeps custody after %s across two restarts",async mode=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  account.lost = mode === "lost-create";
+  account.failPiece = !account.lost;
+  let beforeCreate, beforePiece;
+  let crashSnapshot: {name:string; bytes:Buffer}[] = [];
+  account.beforeCreate = async()=>{beforeCreate = await savedCopies(f.deps.receiptDirectory);};
+  account.beforePiece = async()=>{
+    beforePiece = await savedCopies(f.deps.receiptDirectory);
+    if (!crashSnapshot.length) {
+      const names = (await readdir(f.deps.receiptDirectory)).filter(name=>name.endsWith(".json"));
+      crashSnapshot = await Promise.all(names.map(async name=>({name,bytes:await readFile(join(f.deps.receiptDirectory,name))})));
+    }
+  };
+  const error = await f.run({proposer:"twelvelabs"}).catch(e=>e);
+  expect(account.sessions).toHaveLength(1);
+  const {reply,metadata} = account.sessions[0]!;
+  expect(beforeCreate).toContainEqual(expect.objectContaining({state:"unconfirmed",operationId:(metadata.user_metadata as {operationId:string}).operationId}));
+  const expected = account.lost ? {state:"unconfirmed"} : {state:"pending",uploadId:reply.upload_id,assetId:reply.asset_id,
+    expiresAt:reply.expires_at,storageHost:"storage.invalid",deletedAt:null};
+  if (account.lost) expect(error).toMatchObject({details:{phase:"prepare",sent:false}});
+  else {
+    expect(error.details?.sent).not.toBe(false);
+    expect(beforePiece).toContainEqual(expect.objectContaining(expected));
+    const paths = await readdir(join(f.root,"runs"),{recursive:true});
+    const manifest = paths.find(path=>path.endsWith("failure-manifest.json"));
+    expect(manifest).toBeDefined();
+    expect(JSON.parse(await readFile(join(f.root,"runs",manifest!),"utf8")).library).toContainEqual(expect.objectContaining(expected));
+  }
+  const afterFailure = await savedCopies(f.deps.receiptDirectory);
+  expect(afterFailure).toContainEqual(expect.objectContaining(expected));
+  f.deps.now = ()=>"2099-01-01T00:00:00Z";
+  account.lost = false;
+  // Restore the exact active receipt from the first PUT, before terminal cleanup.
+  // The restarted reader sees that the process which wrote it has exited.
+  for (const file of crashSnapshot) await writeFile(join(f.deps.receiptDirectory,file.name),file.bytes);
+  const kill = vi.spyOn(process,"kill").mockImplementation(()=>{throw Object.assign(new Error("exited"),{code:"ESRCH"});});
+  try {
+    for (let i=0;i<2;i++) await f.run({proposer:"twelvelabs"}).catch(()=>undefined);
+  } finally { kill.mockRestore(); }
+  expect(account.sessions).toHaveLength(1);
+  expect(await savedCopies(f.deps.receiptDirectory)).toContainEqual(expect.objectContaining(expected));
+});
+
+it("key-not-to-storage refuses an issued address containing a tool credential",async()=>{
+  const account = new MultipartAccount();
+  account.changeReply = reply=>{reply.upload_urls[0]!.url += "&key=synthetic-gemini-key";};
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  const result = await f.run({proposer:"twelvelabs"}).catch(e=>e);
+  expect(account.parts.flatMap(p=>p.credentials)).toEqual([]);
+  expect(result).toMatchObject({details:{reason:"storage-address",phase:"prepare",sent:false}});
+});
+
+it.each(["allow","forbid"])("previews large recording mode %s without a session or storage call",async policy=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  const {program} = await import("../src/cli-main.js");
+  const source = await import("../src/services/source-recording.js");
+  const audio = await import("../src/services/audio.js");
+  const receipts = await import("../src/adapters/twelvelabs-receipts.js");
+  vi.spyOn(source,"withSourceRecording").mockImplementation(f.deps.withSourceRecording);
+  vi.spyOn(audio,"probeDurationSeconds").mockResolvedValue(20);
+  vi.spyOn(receipts,"readScratchReceipts").mockResolvedValue({readable:true,path:f.deps.receiptDirectory,records:[]});
+  vi.stubEnv("GEMINI_API_KEY","synthetic-gemini-key");
+  vi.stubEnv("TWELVELABS_API_KEY","synthetic-twelve");
+  const stdout = vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  try {
+    await program.parseAsync(["analyze","--json","--dry-run","--source","none","--video",f.video,
+      ...(policy === "forbid" ? ["--forbid-twelvelabs-multipart"] : [])],{from:"user"});
+    const {enginePlan:plan} = JSON.parse(stdout.mock.calls.map(([chunk])=>chunk).join(""));
+    expect(plan).toMatchObject(policy === "allow" ? {uploadMode:"multipart",expected:{proposer:{engine:"twelvelabs"}}} :
+      {reason:"media-limit",expected:{proposer:{engine:"gemini"}}});
+    expect(account.wire).toEqual([]);
+  } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
 });
 
 const searchRun = {library:"rushes",query:["opening"],proposer:"twelvelabs"};
@@ -663,7 +870,7 @@ it.each(["gemini","twelvelabs"])("placed-hit-snap uses the ordinary %s verdict t
   const block = new Float32Array(2000).fill(-90);
   block.fill(-10,500,1100);
   const decode=vi.fn(async()=>({startMs:0,blocks:[block.subarray(0,1000),block.subarray(1000)],length:block.length}));
-  const f = await fixture(decode);
+  const f = await fixture(undefined,decode);
   const valid = await f.run({...searchRun,grader,snapSettings:{gapMs:250,windowMs:1000}});
   const {start,endExclusive}=valid.analysis.items[0]!.resolvedEdges!;
   expect([start.status,endExclusive.status]).toEqual(["measured","measured"]);
@@ -732,4 +939,84 @@ it("merges adjacent hits in source order and records each phrase's budget and ra
   expect(run.manifest.search?.queries).toEqual([1,2].map(ordinal=>({ordinal,budget:2,evidenceKinds:["sound"],returned:2,kept:2,gradedWindows:1})));
   expect(run.analysis.items[0]?.proposalMembers?.map(m=>m.id)).toEqual(["hit-1-2","hit-1-1"]);
   expect(run.manifest.search?.windows[0]?.members.map(m=>m.rank)).toEqual([1,2]);
+});
+
+it("adds a large recording to a library in pieces and reuses its kept receipt",async()=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
+  const library = await libraryFor(f);
+  await truncate(f.video,200_000_001);
+  await expect(library.add("rushes",[f.video],true)).rejects.toMatchObject({details:{reason:"media-limit",phase:"prepare",sent:false}});
+  expect(account.wire).toEqual([]);
+  account.beforePiece = async()=>{
+    expect(f.events).toContain("Twelve Labs storage host for this recording: storage.invalid.");
+  };
+  const [kept] = await library.add("rushes",[f.video]);
+  expect(f.events.slice(0,3).join(" ")).toContain("deletion of pieces is unconfirmed");
+  expect(kept).toMatchObject({state:"kept",owned:true,retention:"keep",sourceState:"present",entryState:"ready",
+    assetId:account.sessions[0]!.reply.asset_id,storageHost:"storage.invalid"});
+  expect((await library.add("rushes",[f.video]))[0]).toMatchObject({receiptId:kept!.receiptId,owned:false});
+  expect(account.sessions).toHaveLength(1);
+  expect(account.entryCreates).toHaveLength(1);
+});
+
+it("counts an abandoned library upload in live and local listings and doctor",async()=>{
+  const account = new MultipartAccount();
+  const f = await fixture(account);
+  const library = await libraryFor(f);
+  await truncate(f.video,200_000_001);
+  account.changeReply = reply=>{reply.upload_urls=[];};
+  await expect(library.add("rushes",[f.video])).rejects.toMatchObject({details:{reason:"media-limit",sent:false}});
+  const pending = {state:"pending",reason:"multipart-unfinished",expiresAt:account.sessions[0]!.reply.expires_at};
+  for (const local of [false,true]) {
+    expect(await library.list(local)).toMatchObject({pendingMultipart:1,lastKnown:local,entries:[pending]});
+  }
+  expect(await library.delete((await library.list(true)).entries[0]!.receiptId)).toMatchObject(pending);
+  await expect(library.add("rushes",[f.video])).rejects.toBeDefined();
+  expect(account.sessions).toHaveLength(1);
+  const receipts = await import("../src/adapters/twelvelabs-receipts.js");
+  const scan = await receipts.readScratchReceipts(f.deps.receiptDirectory);
+  const {program} = await import("../src/cli-main.js");
+  vi.spyOn(receipts,"readScratchReceipts").mockResolvedValue(scan);
+  vi.stubEnv("TWELVELABS_API_KEY","synthetic-twelve");
+  const stdout = vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  try {
+    await program.parseAsync(["doctor","--json"],{from:"user"});
+    expect(JSON.parse(stdout.mock.calls.map(([chunk])=>chunk).join("")).scratchReceipts.pendingMultipart).toBe(1);
+  } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
+});
+
+it("storage-host-refused announces the default fallback before Gemini receives the recording",async()=>{
+  const account = new MultipartAccount();
+  account.changeReply = reply=>{for (const address of reply.upload_urls) address.url=address.url.replace("storage.invalid","fixture.internal");};
+  const f = await fixture(account);
+  await truncate(f.video,200_000_001);
+  const {program} = await import("../src/cli-main.js");
+  const service = await import("../src/services/analyze.js");
+  vi.stubEnv("GEMINI_API_KEY","synthetic-gemini-key");
+  vi.stubEnv("TWELVELABS_API_KEY","synthetic-twelve");
+  const stdout = vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  vi.spyOn(process.stderr,"write").mockImplementation(chunk=>{f.events.push(String(chunk)); return true;});
+  vi.spyOn(service,"analyzeMeeting").mockImplementation((options,execution)=>
+    new AnalysisOrchestrator(f.deps).analyze({...options,recipe:f.recipe},execution));
+  try {
+    await program.parseAsync(["analyze","--json","--source","none","--video",f.video,"--output",join(f.root,"cli"),
+      "--no-calibrate","--no-derived-transcript","--no-screenshots"],{from:"user"});
+    const notice = "Twelve Labs could not propose (storage-host-refused). Using Gemini to propose and grade. No recording bytes were sent to Twelve Labs.";
+    const announcement = f.events.findIndex(line=>line.includes(notice));
+    expect(announcement).toBeGreaterThanOrEqual(0);
+    expect(f.events.indexOf("wire:gemini")).toBeGreaterThan(announcement);
+    expect(account.wire.map(request=>request.url)).toEqual([sessionEndpoint]);
+    expect(account.parts).toHaveLength(0);
+    const reply = validateCliDocument("analyze",stdout.mock.calls.map(([chunk])=>chunk).join(""));
+    expect(reply.warnings).toContain(notice);
+    expect(reply.enginePlan).toMatchObject({reason:"storage-host-refused",planned:{proposer:{engine:"twelvelabs"},grader:{engine:"gemini"}},
+      used:{proposer:{engine:"gemini"},grader:{engine:"gemini"}}});
+    for (const role of ["proposer","grader"])
+      expect(reply.engineCalls).toContainEqual(expect.objectContaining({role,engine:"gemini",state:"sent"}));
+    expect(reply.library).toMatchObject([{state:"pending",reason:"multipart-unfinished",uploadId:account.sessions[0]!.reply.upload_id}]);
+    const manifest = JSON.parse(await readFile(join(reply.runFolder,"manifest.json"),"utf8"));
+    expect(manifest.enginePlan).toEqual(reply.enginePlan);
+    expect(manifest.library).toEqual(reply.library);
+  } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
 });

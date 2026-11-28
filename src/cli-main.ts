@@ -1,9 +1,11 @@
 import { libraryName, RecordingLibrary } from "./services/recording-library.js";
 import { evidenceKind } from "./domain/engine-receipts.js";
-import { knownIndexExpiries, readScratchReceipts } from "./adapters/twelvelabs-receipts.js";
-import { checkDirectUpload, checkReceiptAccess, checkRoles, DIRECT_UPLOAD_BYTES, disclosure, enginePlan, fallbackMessage, usesTwelveLabs } from "./domain/engine-plan.js";
+import { knownIndexExpiries, pendingMultipartCount, readScratchReceipts } from "./adapters/twelvelabs-receipts.js";
+import { checkDirectUpload, checkGeminiUploadSize, checkReceiptAccess, checkRoles, DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, disclosure, enginePlan, fallbackMessage, usesTwelveLabs } from "./domain/engine-plan.js";
 import { rangeFields } from "./domain/range-fields.js";
 import { rangeUsage } from "./domain/range-clock.js";
+import { probeDurationSeconds } from "./services/audio.js";
+import { MAX_RECORDING_BYTES } from "./lib/files.js";
 import { isRanged, withSourceRecording } from "./services/source-recording.js";
 import { applicationSetting } from "./lib/application-settings.js";
 import { KeyCommandRefused } from "./key-command.js";
@@ -108,6 +110,7 @@ export interface AnalyzeCliFlags {
   candidates?: string;
   proposer?: string;
   grader?: string;
+  forbidTwelvelabsMultipart?: boolean;
   library?:string; query?:string[]; searchEvidence?:string; tighten?:"search-hits";
   withholdGraderClaim?: boolean;
   indexWaitSeconds?: string;
@@ -138,10 +141,11 @@ program
 program
   .command("doctor")
   .description("Check local prerequisites or inspect interrupted runs.")
+  .option("--forbid-twelvelabs-multipart", "Forbid sending large recordings in pieces")
   .option("--scratch [directory]", "list scratch in system temp or beside files in the given directory")
   .option("--remove <path>", "remove only this named, proven abandoned scratch entry")
   .option("--json", "print the versioned doctor report")
-  .action(async (flags: {scratch?: string | boolean; remove?: string; json?: boolean}) => {
+  .action(async (flags: {forbidTwelvelabsMultipart?:boolean; scratch?: string | boolean; remove?: string; json?: boolean}) => {
     if (flags.remove && !flags.scratch) throw new UsageError("remove-requires-scratch", "--remove requires --scratch.");
     const rows = flags.scratch || flags.json
       ? await inspectScratch(typeof flags.scratch === "string" ? flags.scratch : undefined, flags.remove)
@@ -163,10 +167,12 @@ program
           retention:resolveRetention({},applicationSetting("FRAME_OF_MIND_UPLOAD_RETENTION")),available:key.present,twelveAvailable:twelve.present,preview:true});
     const scan = await readScratchReceipts();
     const {readable,path} = scan;
+    const pendingMultipart = scan.readable ? pendingMultipartCount(scan.records) : null;
+    const scratchReceipts = {readable,path,pendingMultipart};
+    const largeRecordingMode = flags.forbidTwelvelabsMultipart ? "forbidden" : "multipart";
     const keptRows = scan.readable ? scan.records.filter(row=>row.receipt.retention==="keep") : undefined;
     const count = (state:string)=>keptRows ? keptRows.filter(row=>row.receipt.state===state).length : null;
     const catalog = {path,lastKnown:true,kept:count("kept"),pending:count("pending"),unconfirmed:count("unconfirmed")};
-    const scratchReceipts = {readable,path};
     checkReceiptAccess(preview,scratchReceipts);
     const receiptBlock = anyKey && !preview.expected;
     const prerequisites = {
@@ -189,7 +195,7 @@ program
       writeDocument({
         ok: !receiptBlock && checks.every(check => !check.required || check.ok), checks, commands: media.commands.map(({ command: name, capabilities }) => ({ name, capabilities })), leftovers,
         roots: { mode: "none", file: null },
-        enginePlan:preview, catalog, scratchReceipts, keys:{gemini:key,twelvelabs:twelve},
+        enginePlan:preview, catalog, scratchReceipts, largeRecordingMode, keys:{gemini:key,twelvelabs:twelve},
         key, settingsPath, artifactRoot: resolve(defaultOutputRoot()), toolVersion: VERSION,
         commit: RELEASE_COMMIT,
         cliSha256: IS_RELEASE_BUNDLE ? createHash("sha256").update(await readFile(new URL(import.meta.url))).digest("hex") : null,
@@ -215,6 +221,7 @@ program
     }
     if (twelve.commandDisabledByEnvironment) process.stdout.write("Key command switched off by FRAME_OF_MIND_TWELVELABS_KEY_COMMAND.\n");
     process.stdout.write(`Twelve Labs scratch receipts ${readable ? "readable" : "unreadable or unsafe"} in ${path ?? "(account folder unavailable)"}.\n`);
+    process.stdout.write(`Twelve Labs uploads over 200 MB: ${largeRecordingMode}. Unfinished multipart receipts: ${pendingMultipart ?? "unknown"}.\n`);
     for (const line of disclosure(preview)) process.stdout.write(line+"\n");
     if (preview.reason && preview.expected) process.stdout.write(fallbackMessage(preview.reason)+"\n");
     if (receiptBlock) process.stdout.write("Twelve Labs cannot run until its scratch receipts can be read safely.\n");
@@ -300,9 +307,10 @@ function checkedLibraryName(name:string) {
   return name;
 }
 libraryCommands.command("add").argument("<files...>").requiredOption("--library <name>").option("--json").option("--index-wait-seconds <n>")
-  .action(async(files:string[],flags:{library:string;json?:boolean;indexWaitSeconds?:string})=>{
+  .option("--forbid-twelvelabs-multipart","Forbid sending large recordings in pieces")
+  .action(async(files:string[],flags:{library:string;json?:boolean;indexWaitSeconds?:string;forbidTwelvelabsMultipart?:boolean})=>{
     const name = checkedLibraryName(flags.library);
-    const entries = await (await cliLibrary(false,flags.indexWaitSeconds)).add(name,files);
+    const entries = await (await cliLibrary(false,flags.indexWaitSeconds)).add(name,files,flags.forbidTwelvelabsMultipart);
     if (flags.json) writeDocument({entries});
     else for (const entry of entries) process.stdout.write(entry.receiptId+" "+entry.state+"\n");
   });
@@ -312,6 +320,7 @@ libraryCommands.command("list").option("--local","List last known state without 
     if (flags.json) writeDocument(listing);
     else {
       process.stdout.write("Library content "+listing.retention+"."+(listing.lastKnown ? " Last known state." : "")+"\n");
+      process.stdout.write("Unfinished multipart receipts: "+listing.pendingMultipart+".\n");
       for (const row of listing.entries) process.stdout.write([row.receiptId,row.library,row.state,row.entryState,row.sourceState,row.indexExpiresAt].filter(Boolean).join(" ")+"\n");
     }
   });
@@ -351,6 +360,7 @@ program
   .option("--proposer <engine>", "Engine that proposes candidate moments (gemini or twelvelabs)")
   .option("--grader <engine>", "Engine that grades candidate windows (gemini or twelvelabs)")
   .option("--withhold-grader-claim", "Grade each window without the proposal claim")
+  .option("--forbid-twelvelabs-multipart", "Forbid sending large recordings in pieces")
   .option("--library <name>", "Keep recordings in this named Twelve Labs library")
   .option("--query <phrase>", "Search phrase (repeatable)", (v:string,prev:string[]|undefined)=>[...(prev ?? []),v])
   .option("--search-evidence <kinds>", "Comma-separated picture, sound or words")
@@ -422,14 +432,21 @@ program
           if (usesTwelveLabs(plan)) {
             const video = analyzeOptions.video;
             const wholeBytes = video && !isRanged(flags) ? (await stat(video)).size : undefined;
-            const selection = !video ? undefined : wholeBytes !== undefined && wholeBytes > DIRECT_UPLOAD_BYTES
+            const selection = !video ? undefined : wholeBytes !== undefined && (wholeBytes > MULTIPART_UPLOAD_BYTES || (flags.forbidTwelvelabsMultipart && wholeBytes > DIRECT_UPLOAD_BYTES))
               ? {bytes:wholeBytes,soundOnly:false}
               : await withSourceRecording(video,flags,"analysis",line=>process.stderr.write(line+"\n"),
-                async (cut,clock,_audio,picture)=>({bytes:(await stat(cut)).size,soundOnly:clock.grid.unit === "samples",picture,
-                  duration:clock.cutLength === undefined ? undefined : clock.elapsed(clock.cutLength)}));
-            const hint = checkDirectUpload(plan, selection?.bytes, argv,selection);
+                async (cut,clock,_audio,picture)=>{
+                  const bytes = (await stat(cut)).size;
+                  const soundOnly = clock.grid.unit === "samples";
+                  const duration = bytes > DIRECT_UPLOAD_BYTES && !isRanged(flags) && !soundOnly
+                    ? await probeDurationSeconds(cut)
+                    : clock.cutLength === undefined ? undefined : clock.elapsed(clock.cutLength);
+                  return {bytes,soundOnly,picture,duration};
+                });
+            const hint = checkDirectUpload(plan, selection?.bytes, argv,selection,flags.forbidTwelvelabsMultipart);
             if (plan.reason) process.stderr.write(fallbackMessage(plan.reason) + "\n");
             if (hint) process.stderr.write(hint + "\n");
+            if (plan.uploadMode === "multipart" && selection) checkGeminiUploadSize(plan,selection.bytes,MAX_RECORDING_BYTES);
           }
           writeDocument({enginePlan:plan});
           return;
@@ -553,7 +570,7 @@ program
           },
         );
         if (flags.json && failureFolder) {
-          throw new CliError(faultCode(error), "Analysis failed.", {
+          throw new CliError(faultCode(error), failedRun?.library?.some(copy=>copy.uploadId) && error instanceof CliError && error.details?.reason === "media-limit" ? error.message : "Analysis failed.", {
             ...(error instanceof CliError && error.details), runFolder: resolve(failureFolder),
             ...(failedRun?.enginePlan && {enginePlan:failedRun.enginePlan,engineCalls:failedRun.engineCalls}),
             ...(failedRun?.search && {search:failedRun.search}),
@@ -705,6 +722,7 @@ export async function buildAnalyzeOptions(
     recipeSha256: recipeResult.sha256,
     recipeRevision: recipeResult.revision,
     apiKey: apiKey ?? "",
+    ...(flags.forbidTwelvelabsMultipart && {forbidTwelvelabsMultipart:true}),
     ...(flags.library!==undefined && {library:checkedLibraryName(flags.library)}),
     ...(flags.query && {query:flags.query}),
     ...(flags.searchEvidence!==undefined && {searchEvidence:parseSearchEvidence(flags.searchEvidence)}),
