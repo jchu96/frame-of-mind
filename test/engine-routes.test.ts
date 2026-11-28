@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -40,7 +40,7 @@ async function fixture() {
     const wire = JSON.stringify(req);
     geminiRequests.push(wire);
     events.push("wire:gemini");
-    return {text:JSON.stringify(wire.includes("Index fixture.") ? {matchNotes:"Fixture.",moments} : verdict)};
+    return {text:JSON.stringify(wire.includes("Index fixture.") ? {matchNotes:"Fixture.",moments} : {...verdict,...(wire.includes("placement") && {placement:account.placement})})};
   }});
   const media: AnalysisVideoAnalyzer = {
     model, async upload() {
@@ -428,4 +428,149 @@ it("finishes a local receipt read that outlasts the remote retry budget",async()
     vi.mocked(readdir).mockImplementation(fs.readdir);
     vi.useRealTimers();
   }
+});
+
+const searchRun = {library:"rushes",query:["opening"],proposer:"twelvelabs"};
+async function filesBelow(directory:string):Promise<{path:string;body:string}[]> {
+  const entries = await readdir(directory,{withFileTypes:true});
+  const nested = await Promise.all(entries.map(async entry=>{
+    const path = join(directory,entry.name);
+    return entry.isDirectory() ? filesBelow(path) : [{path,body:await readFile(path,"utf8")}];
+  }));
+  return nested.flat();
+}
+async function libraryFor(f:Awaited<ReturnType<typeof fixture>>) {
+  const {RecordingLibrary} = await import("../src/services/recording-library.js");
+  return new RecordingLibrary({...f.deps,key:"synthetic-twelve",tell:async(line:string)=>{f.events.push(line)}});
+}
+
+it("named-library-resume verifies a pending entry without repeating either create",async()=>{
+  const f = await fixture();
+  f.account.indexing = true;
+  await expect(f.run(searchRun)).rejects.toMatchObject({details:{reason:"index-timeout"}});
+  const [entry] = f.account.entries.values();
+  expect(entry).toBeDefined();
+  expect(f.events.join("\n")).toMatch(/pending.*resume/i);
+  const before = f.account.requests.length;
+  f.account.indexing = false;
+  const resumed = await f.run(searchRun);
+  expect(resumed.manifest.library).toContainEqual(expect.objectContaining({
+    assetId:entry!.asset_id,indexedAssetId:entry!._id,state:"kept",owned:false,
+  }));
+  expect(f.events.join("\n")).toMatch(/Resuming /);
+  const paths = f.account.requests.slice(before).filter(r=>r.method==="GET").map(r=>r.path);
+  expect(paths).toContain("/assets/"+entry!.asset_id);
+  expect(paths).toContain("/indexes/"+entry!.index_id+"/indexed-assets/"+entry!._id);
+  expect(f.account.creates).toHaveLength(1);
+  expect(f.account.entryCreates).toHaveLength(1);
+});
+
+it("owned-delete-library limits deletion to the named receipt and confirms both absences",async()=>{
+  const f = await fixture();
+  const library = await libraryFor(f);
+  const [receipt] = await library.add("rushes",[f.video]);
+  const entry = [...f.account.entries.values()][0]!;
+  expect(receipt).toBeDefined();
+  // A second local recording gets its own receipt and remote IDs.
+  const other = join(f.root,"other.mp4");
+  await writeFile(other,"another fixture recording");
+  await library.add("rushes",[other]);
+  const before = f.account.requests.length;
+  await f.run(searchRun);
+  await f.run({candidatesFile:f.candidatesFile,grader:"gemini"});
+  expect(f.account.requests.slice(before).filter(r=>r.method==="DELETE")).toEqual([]);
+  const entryPath = "/indexes/"+entry.index_id+"/indexed-assets/"+entry._id;
+  const assetPath = "/assets/"+entry.asset_id;
+  f.account.entityLinked = true;
+  expect(await library.delete(receipt!.receiptId)).toMatchObject({state:"pending",assetId:entry.asset_id});
+  expect(f.account.requests.slice(before).filter(r=>r.method==="DELETE")).toEqual([]);
+  f.account.entityLinked = false;
+  f.account.denyDeletion = true;
+  expect(await library.delete(receipt!.receiptId)).toMatchObject({state:"pending"});
+  f.account.denyDeletion = false;
+  f.account.linked = true;
+  expect(await library.delete(receipt!.receiptId)).toMatchObject({state:"pending",assetId:entry.asset_id});
+  f.account.linked = false;
+  expect(await library.delete(receipt!.receiptId)).toMatchObject({state:"deleted",receiptId:receipt!.receiptId});
+  const deletes = f.account.requests.slice(before).filter(r=>r.method==="DELETE");
+  expect([...new Set(deletes.map(r=>r.path))]).toEqual([entryPath,assetPath]);
+  expect(deletes.every(r=>!r.url.includes("force=true"))).toBe(true);
+  expect(f.account.assets.has(entry.asset_id)).toBe(false);
+  expect(f.account.entries.size).toBe(1);
+  expect(f.account.assets.size).toBe(2);
+});
+
+it("catalog-path-private keeps the recording name in the private catalog and caller retry only",async()=>{
+  const f = await fixture();
+  const marker = "PRIVATE_PATH_FIXTURE";
+  const folder = join(f.root,marker);
+  await mkdir(folder);
+  const video = join(folder,marker+".mp4");
+  await writeFile(video,"fixture-recording");
+  const library = await libraryFor(f);
+  const added = await library.add("rushes",[video]);
+  const run = await f.run({...searchRun,video});
+  expect(added).toHaveLength(1);
+  expect(run.outcome.candidates.selected).toBeGreaterThan(0);
+  f.account.searchRows = ()=>[{rank:"bad",transcription:"irrelevant"}];
+  const error = await f.run({...searchRun,video}).then(()=>undefined,e=>e);
+  expect(error?.details?.retryWith).toContain(video);
+  const {retryWith:_,...details} = error.details;
+  const publicFiles = await filesBelow(join(f.root,"runs"));
+  expect(publicFiles.some(file=>file.path.endsWith("failure-manifest.json"))).toBe(true);
+  expect(publicFiles.map(file=>file.body).join("")).not.toContain("retryWith");
+  const catalogFiles = await filesBelow(f.deps.receiptDirectory);
+  expect(catalogFiles.some(file=>file.body.includes(video))).toBe(true);
+  for (const file of catalogFiles.filter(file=>file.path.endsWith(".json"))) {
+    const stored = JSON.parse(file.body);
+    if (stored.receipt) expect(JSON.stringify(stored.receipt)).not.toContain(marker);
+  }
+  const surfaces = [added,run.manifest,run.analysis,details,error.message,f.events,f.account.requests,f.geminiRequests,publicFiles];
+  expect(JSON.stringify(surfaces)).not.toContain(marker);
+});
+
+it("hit-text-isolation drops transcriptions from valid and malformed search results",async()=>{
+  const f = await fixture();
+  const marker = "SPOKEN_FIXTURE_MARKER";
+  const run = await f.run(searchRun);
+  expect(run.analysis.items[0]?.proposal).toMatchObject({reason:"opening (rank 1)",searchPhrase:"opening"});
+  f.account.searchRows = video_id=>[{video_id,rank:marker,start:4,end:13,transcription:marker}];
+  const error = await f.run(searchRun).then(()=>undefined,e=>e);
+  expect(error?.details).toMatchObject({reason:"invalid-reply"});
+  expect(JSON.stringify([f.account.requests,f.geminiRequests,f.events,error?.message,error?.details,
+    await filesBelow(f.root)])).not.toContain(marker);
+});
+
+it.each(["gemini","twelvelabs"])("placed-hit-snap uses the ordinary %s verdict to place both edges together",async grader=>{
+  const f = await fixture();
+  const valid = await f.run({...searchRun,grader});
+  const proposal = valid.analysis.items[0]?.proposal;
+  expect(proposal).toMatchObject({id:"hit-1-1",label:"Search hit",start:100,end:325,
+    basis:{start:"search-hit",end:"search-hit"},precisionMs:{start:9000,end:9000}});
+  expect(proposal?.chain).toEqual([
+    expect.objectContaining({edge:"start",pass:1,at:125,basis:"model",precisionMs:1000,by:expect.objectContaining({engine:grader})}),
+    expect.objectContaining({edge:"end",pass:2,at:275,basis:"model",precisionMs:1000,by:expect.objectContaining({engine:grader})}),
+  ]);
+  f.account.placement = {start:120,end:550}; // past the 500-frame recording
+  const invalid = await f.run({...searchRun,grader});
+  expect(invalid.outcome.candidates.accepted).toBe(0);
+  f.account.placement = null;
+  const rejected = await f.run({...searchRun,grader});
+  expect(rejected.outcome.candidates.rejected).toBe(1);
+});
+
+it("expired index and present source remain separately visible without another upload",async()=>{
+  const f = await fixture();
+  f.account.indexExpiresAt = "2026-01-01T00:00:10.000Z";
+  const library = await libraryFor(f);
+  const [entry] = await library.add("rushes",[f.video]);
+  await f.deps.sleep(11_000);
+  f.account.expireIndexes();
+  const listing = await library.list(false);
+  expect(listing.entries).toContainEqual(expect.objectContaining({
+    receiptId:entry!.receiptId,entryState:"expired",sourceState:"present",
+  }));
+  await expect(f.run(searchRun)).rejects.toMatchObject({details:{reason:expect.any(String)}});
+  expect(f.account.creates).toHaveLength(1);
+  expect(f.account.entryCreates).toHaveLength(1);
 });
