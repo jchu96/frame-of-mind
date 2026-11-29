@@ -2407,16 +2407,66 @@ describe("failure record", () => {
 });
 
 describe("detail", () => {
-  it("a detail 403 is still recorded as generation_failed", async () => {
+  async function grade(generateContent: () => Promise<{ text: string }>) {
     const { GeminiVideoAnalyzer } = await import("../src/adapters/gemini.js");
     const fixture = await createFixture();
+    const sleep = vi.fn(async () => {});
+    const beforeGenerationTransportRetry = vi.fn(async () => {});
     const adapter = new GeminiVideoAnalyzer("synthetic-key", "gemini-test", {
-      generateContent: async () => { throw new ApiError({ status: 403, message: "synthetic refusal" }); },
+      generateContent, sleep, beforeGenerationTransportRetry,
     });
     fixture.analyzer.interrogate.mockImplementation((...args) => adapter.interrogate(...args));
-    const result = await createOrchestrator(fixture).analyze(fixture.options);
-    expect(result.outcome.failures).toMatchObject([{ code: "generation_failed", attempts: 1 }]);
-    expect(result.outcome.failures[0]).not.toHaveProperty("provider");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const { outcome, manifest } = await createOrchestrator(fixture).analyze(fixture.options);
+      return { outcome, manifest, sleep, beforeGenerationTransportRetry, stderr: stderr.mock.calls.map(([line]) => line) };
+    } finally {
+      stderr.mockRestore();
+    }
+  }
+
+  it("grader-no-reply-then-answer", async () => {
+    const send = vi.fn(async () => ({ text: JSON.stringify(detailResult()) }))
+      .mockRejectedValueOnce(new Error("synthetic missing reply"));
+    const result = await grade(send);
+    expect(result.outcome).toMatchObject({ status: "complete", candidates: { validated: 1 }, failures: [] });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(result.sleep.mock.calls).toEqual([[1000]]);
+    expect(result.beforeGenerationTransportRetry.mock.calls).toEqual([[{ phase: "detail", retry: 1 }]]);
+    expect(result.stderr.filter(line => line === "The grading call got no reply. Sending it again.\n")).toHaveLength(1);
+  });
+
+  it("grader-no-reply-twice", async () => {
+    const marker = "synthetic private provider text";
+    const send = vi.fn(async () => { throw Object.assign(new Error(marker), { code: "ECONNRESET" }); });
+    const { outcome, manifest, stderr } = await grade(send);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(outcome.failures).toMatchObject([{ code: "generation_failed", attempts: 1, sends: 2 }]);
+    expect(outcome.failures[0]?.provider).toEqual({ class: "no_reply", fault: "PROVIDER_UNREACHABLE" });
+    expect(manifest.engineCalls?.filter(call => call.role === "grader")).toMatchObject([{ state: "attempted", result: "failed" }]);
+    expect(JSON.stringify([outcome, manifest, stderr])).not.toContain(marker);
+  });
+
+  it("grader-refused-one-send", async () => {
+    const send = vi.fn(async () => { throw new ApiError({ status: 403, message: "synthetic refusal" }); });
+    const { outcome } = await grade(send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(outcome.failures).toMatchObject([{ code: "generation_failed", sends: 1, attempts: 1 }]);
+    expect(outcome.failures[0]?.provider).toEqual({ class: "refused", status: 403 });
+  });
+
+  it("counts the repair generation's sends and records its earlier reply", async () => {
+    const busy = new ApiError({ status: 503, message: "synthetic busy" });
+    const send = vi.fn(async (): Promise<{ text: string }> => { throw busy; })
+      .mockRejectedValueOnce(new Error("first generation got no reply"))
+      .mockResolvedValueOnce({ text: "invalid-json" })
+      .mockRejectedValueOnce(new Error("repair got no reply"));
+    const { outcome, manifest } = await grade(send);
+    expect(send).toHaveBeenCalledTimes(2 + 5);
+    expect(outcome.failures).toMatchObject([{
+      code: "generation_failed", attempts: 2, sends: 5, provider: { class: "other", status: 503 },
+    }]);
+    expect(manifest.engineCalls?.filter(call => call.role === "grader")).toMatchObject([{ state: "sent", result: "failed" }]);
   });
 });
 

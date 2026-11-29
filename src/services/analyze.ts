@@ -1522,6 +1522,8 @@ export class AnalysisOrchestrator {
               end: sourceCandidate.end, exactSpan,
               code: error.code,
               attempts: error.attempts,
+              ...(error.provider && { provider: error.provider }),
+              ...(error.sends !== undefined && { sends: error.sends }),
               ...(attempt.kind === "validated" && attempt.placementWindow && error.code === "evidence_out_of_range"
                 && {reason:"invalid-reply" as const}),
               ...(error.issues.length ? { issues: [...error.issues] } : {}),

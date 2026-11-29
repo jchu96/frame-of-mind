@@ -89,12 +89,6 @@ function generationRetryDelayMs(attempt: number): number {
   return Math.min(GENERATION_RETRY_BASE_MS * 2 ** attempt, GENERATION_RETRY_MAX_MS);
 }
 
-function isRetryableTransportError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const status = (error as { status?: unknown }).status;
-  return typeof status === "number" && RETRYABLE_TRANSPORT_STATUSES.has(status);
-}
-
 function geminiHttpTelemetryCode(error: unknown): string | undefined {
   if (!error || typeof error !== "object") return undefined;
   const status = (error as { status?: unknown }).status;
@@ -772,33 +766,44 @@ export class GeminiVideoAnalyzer {
     parameters: GenerateContentParameters,
     phase: "index" | "detail" | "transcribe",
   ): Promise<Pick<GenerateContentResponse, "text" | "usageMetadata">> {
+    let retriedNoReply = false;
     for (let attempt = 0; ; attempt += 1) {
       try {
         const response = await this.generateContent(parameters, phase === "transcribe" ? "transcript" : phase);
         return response;
       } catch (error) {
-        if (
-          !this.jobTransport && attempt < GEMINI_GENERATION_TRANSPORT_RETRIES
-          && isRetryableTransportError(error)
-        ) {
+        const provider = classifyProviderError(error);
+        const retryable = provider.status === undefined
+          ? phase === "detail" && !retriedNoReply
+          : RETRYABLE_TRANSPORT_STATUSES.has(provider.status);
+        if (!this.jobTransport && attempt < GEMINI_GENERATION_TRANSPORT_RETRIES && retryable) {
           await this.sleep(generationRetryDelayMs(attempt));
           await this.beforeGenerationTransportRetry({
             phase,
             retry: attempt + 1,
           });
+          if (provider.status === undefined) {
+            retriedNoReply = true;
+            process.stderr.write("The grading call got no reply. Sending it again.\n");
+          }
           continue;
         }
         // A detail-generation failure is candidate-scoped: the orchestrator
         // isolates it and continues, instead of aborting the whole run.
         if (phase === "detail" && !this.jobTransport) {
-          throw new CandidateAnalysisError({ code: "generation_failed", attempts: 1 });
+          throw new CandidateAnalysisError({
+            code: "generation_failed",
+            attempts: 1,
+            provider: provider.status === undefined ? { ...provider, class: "no_reply" } : provider,
+            sends: attempt + 1,
+          });
         }
         throw new GeminiFileError(
-          `Gemini ${phase} generation failed: ${providerErrorDescription(classifyProviderError(error))}.`,
+          `Gemini ${phase} generation failed: ${providerErrorDescription(provider)}.`,
           undefined,
           undefined,
           geminiHttpTelemetryCode(error),
-          classifyProviderError(error),
+          provider,
         );
       }
     }

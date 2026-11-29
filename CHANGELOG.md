@@ -5,6 +5,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- A direct grading call that gets no HTTP status now retries once within its five-send limit. If grading still fails, the candidate row records the final provider classification and how many times the generation was sent. The missing-reply case is covered with a stand-in and awaits observation during a live stall.
+
 ## [0.6.12] - 2026-11-29
 
 A fix release for named libraries: after a key change, and for a search across a whole library. **In 0.6.10 and 0.6.11, replacing the Twelve Labs key for the same account made the tool a stranger to everything it kept there:** each kept receipt was tied to the key that made it, so with a new key a search matched none of its hits, `library add` uploaded and indexed the same recording a second time, and `library delete` answered that it did not find the receipt (`NOT_FOUND`). Nothing was lost at the provider, but the tool could no longer reach it.

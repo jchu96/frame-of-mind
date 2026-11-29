@@ -161,6 +161,12 @@ The grading window extends each outer block by its own length, bounded by the ca
 
 For a placed hit the item keeps only stills inside its exact source span, including the start and excluding the end. The grading call in `manifest.json` lists the exact source positions of the attached stills in `engineCalls[].sentStillTimes`, including any outside the placement. A screen quotation requires a retained still at its cited time. When none of the stills lies inside, the item has no still. A grader's evidence time outside its placed span counts as one failed row with reason `invalid-reply` in `analysis-outcome.json`. Other rows continue and the run publishes its analysis.
 
+## Reading a failed grading row
+
+In `analysis-outcome.json`, `attempts` counts structured generations. A first-generation failure has `attempts: 1`. A failure during schema repair has `attempts: 2`, because the first generation returned a reply. A skipped candidate can have `attempts: 0` in outcome version 2.
+
+Only a `generation_failed` row can carry the optional fields `provider` and `sends`. Direct grading writes `sends` as an integer from 1 to 5 counting every request for the failing generation, including status retries. `provider.class` is `refused`, `not_found`, `rate_limited`, `other` or `no_reply`. A call that ended without an HTTP status gets `no_reply`. When available, `provider.status` holds the numeric HTTP status and `provider.fault` holds a fixed tool code such as `PROVIDER_UNREACHABLE`. An older row can omit both fields. [Outcome JSON Schema](../schemas/cli/analysis-outcome.schema.json)
+
 ## Search a whole shoot
 
 Use `analyze --library NAME --query TEXT --json` to search an index once per phrase. The finder receives the query and catalog entry filters. It receives zero media bytes. The local receipt binds each matched entry to the original recording fingerprint and indexed clock. Hits outside this catalog increment `counts.unmatchedHits`. They consume no budget and produce no candidate or identifier in the output.
