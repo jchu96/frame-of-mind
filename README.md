@@ -1056,7 +1056,8 @@ provenance. `analysis-outcome.json` separates indexed, selected,
 limit-omitted, validated, accepted, rejected, and failed candidates; a
 whole-run failure after upload publishes only a sanitized
 `failure-manifest.json`. Version 1 bundles are unsupported — rerun the
-analysis to migrate.
+analysis to migrate. For a failed grading call, the outcome can also report the
+provider classification and request count. [Failed grading rows](docs/ENGINE_CONTRACT.md#reading-a-failed-grading-row)
 
 Hosted mode builds for Cloudflare Workers with D1 and fails closed behind an
 explicit authentication mode: Cloudflare Access, Better Auth, or both:

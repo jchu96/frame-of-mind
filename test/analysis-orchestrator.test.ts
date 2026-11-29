@@ -2407,16 +2407,92 @@ describe("failure record", () => {
 });
 
 describe("detail", () => {
-  it("a detail 403 is still recorded as generation_failed", async () => {
+  const unreachable = () => Object.assign(new Error("synthetic unreachable provider"), { code: "PROVIDER_UNREACHABLE" });
+
+  async function grade(generateContent: () => Promise<{ text: string }>, withNotice = false) {
     const { GeminiVideoAnalyzer } = await import("../src/adapters/gemini.js");
+    const { geminiEnginePorts } = await import("../src/adapters/gemini-candidates.js");
+    const { CLI_ANALYSIS_PROGRESS } = await import("../src/cli-main.js");
     const fixture = await createFixture();
-    const adapter = new GeminiVideoAnalyzer("synthetic-key", "gemini-test", {
-      generateContent: async () => { throw new ApiError({ status: 403, message: "synthetic refusal" }); },
+    const sleep = vi.fn(async () => {});
+    const beforeGenerationTransportRetry = vi.fn(async () => {});
+    const orchestrator = new AnalysisOrchestrator({
+      createContextSource: () => fixture.context,
+      createEngines: (_key, _options, onGradingRetry) => {
+        const adapter = new GeminiVideoAnalyzer("synthetic-key", "gemini-test", {
+          generateContent, sleep, beforeGenerationTransportRetry, ...(withNotice && { onGradingRetry }),
+        });
+        fixture.analyzer.interrogate.mockImplementation((...args) => adapter.interrogate(...args));
+        return geminiEnginePorts(fixture.analyzer);
+      },
+      probeDurationSeconds: async () => 10,
     });
-    fixture.analyzer.interrogate.mockImplementation((...args) => adapter.interrogate(...args));
-    const result = await createOrchestrator(fixture).analyze(fixture.options);
-    expect(result.outcome.failures).toMatchObject([{ code: "generation_failed", attempts: 1 }]);
-    expect(result.outcome.failures[0]).not.toHaveProperty("provider");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const { outcome, manifest } = await orchestrator.analyze(fixture.options, { progress: CLI_ANALYSIS_PROGRESS });
+      return { outcome, manifest, sleep, beforeGenerationTransportRetry, stderr: stderr.mock.calls.map(([line]) => line) };
+    } finally {
+      stderr.mockRestore();
+    }
+  }
+
+  it.each([
+    ["grader-no-reply-then-answer", true],
+    ["grader-no-reply-then-answer without a notice callback", false],
+  ] as const)("%s", async (_name, withNotice) => {
+    const send = vi.fn(async () => ({ text: JSON.stringify(detailResult()) }))
+      .mockRejectedValueOnce(unreachable());
+    const result = await grade(send, withNotice);
+    expect(result.outcome).toMatchObject({ status: "complete", candidates: { validated: 1 }, failures: [] });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(result.sleep.mock.calls).toEqual([[1000]]);
+    expect(result.beforeGenerationTransportRetry.mock.calls).toEqual([[{ phase: "detail", retry: 1 }]]);
+    expect(result.stderr.filter(line => line === "The grading call got no reply. Sending it again.\n")).toHaveLength(withNotice ? 1 : 0);
+  });
+
+  it("grader-no-reply-twice", async () => {
+    const marker = "synthetic private provider text";
+    const send = vi.fn(async () => { throw Object.assign(new Error(marker), { code: "ECONNRESET" }); });
+    const { outcome, manifest, stderr } = await grade(send);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(outcome.failures).toMatchObject([{ code: "generation_failed", attempts: 1, sends: 2 }]);
+    expect(outcome.failures[0]?.provider).toEqual({ class: "no_reply", fault: "PROVIDER_UNREACHABLE" });
+    expect(manifest.engineCalls?.filter(call => call.role === "grader")).toMatchObject([{ state: "attempted", result: "failed" }]);
+    expect(JSON.stringify([outcome, manifest, stderr])).not.toContain(marker);
+  });
+
+  it("grader-refused-one-send", async () => {
+    const send = vi.fn(async () => { throw new ApiError({ status: 403, message: "synthetic refusal" }); });
+    const { outcome } = await grade(send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(outcome.failures).toMatchObject([{ code: "generation_failed", sends: 1, attempts: 1 }]);
+    expect(outcome.failures[0]?.provider).toEqual({ class: "refused", status: 403 });
+  });
+
+  it.each([
+    ["grader-statusless-other-one-send", new SyntaxError("synthetic malformed body"), { class: "other" }],
+    ["grader-caller-abort-one-send", Object.assign(new Error("synthetic cancellation"), { name: "AbortError" }), { class: "other", fault: "CANCELLED" }],
+  ] as const)("%s", async (_name, error, provider) => {
+    const send = vi.fn(async () => { throw error; });
+    const { outcome, beforeGenerationTransportRetry } = await grade(send, true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(beforeGenerationTransportRetry).not.toHaveBeenCalled();
+    expect(outcome.failures).toMatchObject([{ code: "generation_failed", attempts: 1, sends: 1 }]);
+    expect(outcome.failures[0]?.provider).toEqual(provider);
+  });
+
+  it("counts the repair generation's sends and records its earlier reply", async () => {
+    const busy = new ApiError({ status: 503, message: "synthetic busy" });
+    const send = vi.fn(async (): Promise<{ text: string }> => { throw busy; })
+      .mockRejectedValueOnce(unreachable())
+      .mockResolvedValueOnce({ text: "invalid-json" })
+      .mockRejectedValueOnce(unreachable());
+    const { outcome, manifest } = await grade(send);
+    expect(send).toHaveBeenCalledTimes(2 + 5);
+    expect(outcome.failures).toMatchObject([{
+      code: "generation_failed", attempts: 2, sends: 5, provider: { class: "other", status: 503 },
+    }]);
+    expect(manifest.engineCalls?.filter(call => call.role === "grader")).toMatchObject([{ state: "sent", result: "failed" }]);
   });
 });
 

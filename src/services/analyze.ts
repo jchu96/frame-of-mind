@@ -360,7 +360,7 @@ export interface RecordingEngine {
 }
 export interface AnalysisOrchestratorDependencies {
   createContextSource(options: ContextEnrichedAnalyzeOptions): MeetingContextSource;
-  createEngines?(apiKey: string, options: AnalyzeOptions): AnalysisEnginePorts;
+  createEngines?(apiKey: string, options: AnalyzeOptions, onGradingRetry: (message: string) => Promise<void>): AnalysisEnginePorts;
   createAnalyzer?(
     apiKey: string,
     options: AnalyzeOptions,
@@ -643,7 +643,8 @@ export class AnalysisOrchestrator {
 
       let route = plan.used!;
       const engines = route.proposer.engine === "gemini" || route.grader.engine === "gemini"
-        ? this.createEngines(options.apiKey, {...options, twelvelabsKey:undefined}) : undefined;
+        ? this.createEngines(options.apiKey, {...options, twelvelabsKey:undefined},
+          message => report(progress, { kind: "stage", stage: "interrogating", message })) : undefined;
       const analyzer = engines?.media;
       const runModel = route.grader.engine === "gemini" ? analyzer!.model : PEGASUS_MODEL;
       const preGradeCalls:EngineCall[] = [];
@@ -1522,6 +1523,8 @@ export class AnalysisOrchestrator {
               end: sourceCandidate.end, exactSpan,
               code: error.code,
               attempts: error.attempts,
+              ...(error.provider && { provider: error.provider }),
+              ...(error.sends !== undefined && { sends: error.sends }),
               ...(attempt.kind === "validated" && attempt.placementWindow && error.code === "evidence_out_of_range"
                 && {reason:"invalid-reply" as const}),
               ...(error.issues.length ? { issues: [...error.issues] } : {}),
@@ -1999,8 +2002,9 @@ export async function analyzeMeeting(
 export function createDefaultAnalysisOrchestrator(): AnalysisOrchestrator {
   return new AnalysisOrchestrator({
     createContextSource: defaultCreateContextSource,
-    createEngines: (apiKey, analyzeOptions) => geminiEnginePorts(
-      new GeminiVideoAnalyzer(apiKey, analyzeOptions.model ?? (applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL), {}, analyzeOptions.thinkingLevel)),
+    createEngines: (apiKey, analyzeOptions, onGradingRetry) => geminiEnginePorts(
+      new GeminiVideoAnalyzer(apiKey, analyzeOptions.model ?? (applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL),
+        { onGradingRetry }, analyzeOptions.thinkingLevel)),
   });
 }
 

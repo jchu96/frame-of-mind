@@ -869,7 +869,7 @@ async function analyzeInputs(
   return {common,videoOnly,contextProvider,granolaTransport};
 }
 
-const CLI_ANALYSIS_PROGRESS = {
+export const CLI_ANALYSIS_PROGRESS = {
   report(event: AnalysisProgressEvent) {
     if (event.kind === "warning") {
       process.stderr.write(`Warning: ${event.message}\n`);

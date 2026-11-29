@@ -5,6 +5,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Direct grading now retries once within its five-send limit when the client receives no HTTP status and recognizes a network failure or its own deadline. A final failure of that kind reads `no_reply`. An unrecognized stall reads `other` and gets no retry. Failed grading rows also record how many calls the client received for the failing generation. Stand-ins cover the retry while a live stall remains unobserved.
+
 ## [0.6.12] - 2026-11-29
 
 A fix release for named libraries: after a key change, and for a search across a whole library. **In 0.6.10 and 0.6.11, replacing the Twelve Labs key for the same account made the tool a stranger to everything it kept there:** each kept receipt was tied to the key that made it, so with a new key a search matched none of its hits, `library add` uploaded and indexed the same recording a second time, and `library delete` answered that it did not find the receipt (`NOT_FOUND`). Nothing was lost at the provider, but the tool could no longer reach it.

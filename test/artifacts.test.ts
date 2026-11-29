@@ -9,8 +9,38 @@ import type {
 } from "../src/domain/types.js";
 import { renderAnalysis, writeArtifacts } from "../src/services/artifacts.js";
 import { analysisOutcomeSchema } from "../src/domain/analysis-outcome.js";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 
 const temporaryDirectories: string[] = [];
+
+it("reads released failure rows and restricts grading diagnostics in both outcome schemas", async () => {
+  const schema = async (name: string) => JSON.parse(await readFile(
+    new URL(`../schemas/cli/${name}.schema.json`, import.meta.url), "utf8",
+  ));
+  const validateJson = new AjvJsonSchemaValidator().getValidator({
+    ...await schema("analysis-outcome"),
+    $id: "https://example.invalid/analysis-outcome.schema.json",
+    $defs: { candidates: { ...await schema("candidates"), $id: "candidates.schema.json" } },
+  });
+  const bound = { clock: "source", unit: "sample", rate: { num: 1, den: 1 }, origin: "cut", precisionMs: 0 };
+  const exactSpan = { start: { ...bound, samples: "0" }, endExclusive: { ...bound, samples: "1" } };
+  for (const schemaVersion of [1, 2]) {
+    const row = { candidateOrdinal: 1, start: "00:00:00", end: "00:00:01", code: "generation_failed", attempts: 1,
+      ...(schemaVersion === 2 && { exactSpan }) };
+    const diagnostics = { provider: { class: "no_reply", fault: "PROVIDER_UNREACHABLE" }, sends: 2 };
+    for (const [fields, valid] of [
+      [{}, true], [diagnostics, true], [{ ...diagnostics, code: "invalid_json" }, false],
+      [{ provider: { class: "no_reply" } }, false], [{ provider: { ...diagnostics.provider, status: 403 } }, false],
+      [{ sends: 6 }, false], [{ sends: 0 }, false], [{ provider: { class: "no_reply", fault: "private text" } }, false],
+    ] as const) {
+      const outcome = { schemaVersion, runId: "test", status: "failed", failures: [{ ...row, ...fields }],
+        candidates: { indexed: 1, selected: 1, omittedByLimit: 0, validated: 0, accepted: 0, rejected: 0, failed: 1 } };
+      expect(analysisOutcomeSchema.safeParse(outcome).success).toBe(valid);
+      const result = validateJson(outcome);
+      expect(result.valid, result.errorMessage).toBe(valid);
+    }
+  }
+});
 
 afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((directory) =>

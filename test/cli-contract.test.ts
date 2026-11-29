@@ -51,6 +51,7 @@ it("advertises the machine commands and options that ship schemas", () => {
     name.startsWith("library ") ? name.replace(" ","-") : name.endsWith(" dry-run") ? "analyze-dry-run" : name.endsWith(" result") ? "job-result" : name.includes(" ") ? "job" : name));
   expect(inventory.candidates).toEqual({schemaVersions:[1],proposers:["gemini","twelvelabs"],graders:["gemini","twelvelabs"]});
   schemas.add("candidates");
+  schemas.add("analysis-outcome");
   expect([...schemas].sort()).toEqual(readdirSync("schemas/cli").map(name => name.replace(".schema.json", "")).sort());
   expect(inventory.commands.map((cmd: {name: string}) => cmd.name).sort()).toEqual(Object.keys(inventory.schemaVersions).sort());
   expect(JSON.parse(run(["--version", "--schema-version=1", "--json"]).stdout).schemaVersions).toEqual(inventory.schemaVersions);

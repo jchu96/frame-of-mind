@@ -89,12 +89,6 @@ function generationRetryDelayMs(attempt: number): number {
   return Math.min(GENERATION_RETRY_BASE_MS * 2 ** attempt, GENERATION_RETRY_MAX_MS);
 }
 
-function isRetryableTransportError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const status = (error as { status?: unknown }).status;
-  return typeof status === "number" && RETRYABLE_TRANSPORT_STATUSES.has(status);
-}
-
 function geminiHttpTelemetryCode(error: unknown): string | undefined {
   if (!error || typeof error !== "object") return undefined;
   const status = (error as { status?: unknown }).status;
@@ -180,6 +174,7 @@ export class GeminiVideoAnalyzer {
     parameters: DeleteFileParameters,
   ) => Promise<unknown>;
   private readonly sleep: (milliseconds: number) => Promise<void>;
+  private readonly onGradingRetry?: GeminiAnalyzerDependencies["onGradingRetry"];
   private readonly beforeGenerationTransportRetry: (
     input: GeminiGenerationTransportRetry,
   ) => Promise<void>;
@@ -226,6 +221,7 @@ export class GeminiVideoAnalyzer {
       ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
     this.beforeGenerationTransportRetry =
       dependencies.beforeGenerationTransportRetry ?? (async () => {});
+    this.onGradingRetry = dependencies.onGradingRetry;
     this.now = dependencies.now ?? (() => performance.now());
     this.model = model;
   }
@@ -772,33 +768,49 @@ export class GeminiVideoAnalyzer {
     parameters: GenerateContentParameters,
     phase: "index" | "detail" | "transcribe",
   ): Promise<Pick<GenerateContentResponse, "text" | "usageMetadata">> {
+    let retriedNoReply = false;
     for (let attempt = 0; ; attempt += 1) {
       try {
         const response = await this.generateContent(parameters, phase === "transcribe" ? "transcript" : phase);
         return response;
       } catch (error) {
-        if (
-          !this.jobTransport && attempt < GEMINI_GENERATION_TRANSPORT_RETRIES
-          && isRetryableTransportError(error)
-        ) {
+        const provider = classifyProviderError(error);
+        const noReply = provider.status === undefined && provider.fault === "PROVIDER_UNREACHABLE";
+        const retryable = provider.status === undefined
+          ? phase === "detail" && noReply && !retriedNoReply
+          : RETRYABLE_TRANSPORT_STATUSES.has(provider.status);
+        if (!this.jobTransport && attempt < GEMINI_GENERATION_TRANSPORT_RETRIES && retryable) {
           await this.sleep(generationRetryDelayMs(attempt));
           await this.beforeGenerationTransportRetry({
             phase,
             retry: attempt + 1,
           });
+          if (noReply) {
+            retriedNoReply = true;
+            try {
+              await this.onGradingRetry?.("The grading call got no reply. Sending it again.");
+            } catch {
+              // A progress sink cannot prevent an authorized retry.
+            }
+          }
           continue;
         }
         // A detail-generation failure is candidate-scoped: the orchestrator
         // isolates it and continues, instead of aborting the whole run.
         if (phase === "detail" && !this.jobTransport) {
-          throw new CandidateAnalysisError({ code: "generation_failed", attempts: 1 });
+          throw new CandidateAnalysisError({
+            code: "generation_failed",
+            attempts: 1,
+            provider: noReply ? { ...provider, class: "no_reply" } : provider,
+            sends: attempt + 1,
+          });
         }
         throw new GeminiFileError(
-          `Gemini ${phase} generation failed: ${providerErrorDescription(classifyProviderError(error))}.`,
+          `Gemini ${phase} generation failed: ${providerErrorDescription(provider)}.`,
           undefined,
           undefined,
           geminiHttpTelemetryCode(error),
-          classifyProviderError(error),
+          provider,
         );
       }
     }
@@ -1026,6 +1038,7 @@ function escapePromptData(value: string): string {
 }
 
 export interface GeminiAnalyzerDependencies {
+  onGradingRetry?: (message: string) => void | Promise<void>;
   jobTransport?: JobProviderTransport;
   fileUploader?: GeminiFileUploader;
   generateContent?: (

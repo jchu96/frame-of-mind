@@ -1,4 +1,5 @@
 import { engineReason } from "./engine-plan.js";
+import { faultExits, type FaultCode } from "./contract-error.js";
 import { actorSchema, candidateSchema, type Actor, type Candidate } from "./candidates.js";
 import { proposalEdgesSchema, type ProposalEdges } from "./proposal-edges.js";
 import { exactSpanSchema, humanTime } from "./source-bound.js";
@@ -19,6 +20,15 @@ export const candidateValidationIssueSchema = z.strictObject({
   code: z.string().min(1).max(64).regex(/^[a-z_]+$/),
 });
 
+const generationProviderSchema = z.strictObject({
+  class: z.enum(["refused", "not_found", "rate_limited", "other", "no_reply"]),
+  status: z.number().finite().optional(),
+  fault: z.enum(Object.keys(faultExits) as FaultCode[]).optional(),
+}).refine(provider => provider.class !== "no_reply" ||
+  (provider.status === undefined && provider.fault === "PROVIDER_UNREACHABLE"), {
+  message: "no_reply requires PROVIDER_UNREACHABLE and an absent HTTP status.",
+});
+
 const failureFields = {
   candidateOrdinal: z.number().int().min(1).max(1_000),
   start: timestampSchema,
@@ -26,6 +36,8 @@ const failureFields = {
   code: candidateFailureCodeSchema,
   attempts: z.union([z.literal(1), z.literal(2)]),
   issues: z.array(candidateValidationIssueSchema).max(3).optional(),
+  provider: generationProviderSchema.optional(),
+  sends: z.int().min(1).max(5).optional(),
 } as const;
 const legacyFailure = z.strictObject(failureFields).refine(v => timestampToSeconds(v.end) > timestampToSeconds(v.start),
   {message:"candidate failure end timestamp must be after start",path:["end"]});
@@ -35,7 +47,10 @@ const exactFailure = z.strictObject({...failureFields, attempts:z.union([z.liter
   proposal:candidateSchema.optional(), proposalEdges:proposalEdgesSchema.optional()}).refine(
   v => v.start === humanTime(v.exactSpan.start) && v.end === humanTime(v.exactSpan.endExclusive),
   {message:"Failure labels must match their exact bounds.", path:["exactSpan"]});
-function checkIssues(value: Pick<z.infer<typeof legacyFailure>,"issues"|"code">, context: z.RefinementCtx) {
+function checkFailureDetails(value: z.infer<typeof legacyFailure> | z.infer<typeof exactFailure>, context: z.RefinementCtx) {
+  if (value.code !== "generation_failed" && (value.provider !== undefined || value.sends !== undefined)) {
+    context.addIssue({ code: "custom", path: ["code"], message: "Only generation failures may include provider or sends." });
+  }
   if (value.code !== "schema_validation" && value.issues?.length) {
     context.addIssue({
       code: "custom",
@@ -44,8 +59,8 @@ function checkIssues(value: Pick<z.infer<typeof legacyFailure>,"issues"|"code">,
     });
   }
 }
-export const candidateFailureSchema = legacyFailure.superRefine(checkIssues);
-const exactFailureSchema = exactFailure.superRefine(checkIssues).refine(f=>f.attempts !== 0 || (f.gradedBy === null && !!f.reason),"An unattempted failure requires a reason and no grader.");
+export const candidateFailureSchema = legacyFailure.superRefine(checkFailureDetails);
+const exactFailureSchema = exactFailure.superRefine(checkFailureDetails).refine(f=>f.attempts !== 0 || (f.gradedBy === null && !!f.reason),"An unattempted failure requires a reason and no grader.");
 const outcomeBase = z.strictObject({
   runId: runIdSchema,
   status: z.enum(["complete", "partial", "failed"]),
@@ -140,6 +155,8 @@ interface CandidateAnalysisErrorInput {
   code: CandidateFailureCode;
   attempts: 1 | 2;
   issues?: CandidateValidationIssue[];
+  provider?: CandidateFailure["provider"];
+  sends?: number;
   cause?: unknown;
 }
 
@@ -152,6 +169,8 @@ export class CandidateAnalysisError extends Error {
   readonly code: CandidateFailureCode;
   readonly attempts: 1 | 2;
   readonly issues: readonly CandidateValidationIssue[];
+  readonly provider?: CandidateFailure["provider"];
+  readonly sends?: number;
 
   constructor(
     input: CandidateAnalysisErrorInput,
@@ -164,6 +183,8 @@ export class CandidateAnalysisError extends Error {
     this.code = candidateFailureCodeSchema.parse(input.code);
     this.attempts = input.attempts;
     this.issues = issues;
+    this.provider = input.provider;
+    this.sends = input.sends;
     if (input.cause !== undefined) this.cause = input.cause;
   }
 
@@ -171,6 +192,8 @@ export class CandidateAnalysisError extends Error {
     return new CandidateAnalysisError({
       code: this.code,
       attempts,
+      provider: this.provider,
+      sends: this.sends,
       ...(this.issues.length ? { issues: [...this.issues] } : {}),
       cause: this,
     });

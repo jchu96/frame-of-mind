@@ -1249,8 +1249,18 @@ valid. No provider message, key, URL, or token is copied into these diagnostics.
 
 A 400 remains `other`: the installed SDK exposes no structured invalid-key
 reason outside its message. A status alone cannot distinguish quota from billing
-or a particular reason for refused access. Candidate detail outcomes retain
-`generation_failed`; retry policy and `gemini_http_<status>` telemetry are unchanged.
+or a particular reason for refused access.
+
+If a direct grading call has no HTTP status, the client identifies a network
+failure or its own deadline, and a send remains, stderr
+prints “The grading call got no reply. Sending it again.” One stalled call can
+now cost its full wait twice. A second missing reply ends that generation.
+On a `generation_failed` row in `analysis-outcome.json`, read `provider.class`
+for the classification above or `no_reply` with `provider.fault: "PROVIDER_UNREACHABLE"`
+for that network failure or deadline. An unrecognized stall, a caller cancellation
+or an unreadable response with no known status reads `other` and gets no retry.
+`sends` counts calls to the client for the failing generation, up to five. For example, `attempts: 1`
+and `sends: 2` means the first generation was sent twice.
 
 ### 6.2 Gemini returns 400/401 invalid API key
 
