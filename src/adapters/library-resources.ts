@@ -56,7 +56,7 @@ export async function inspectResources(row:CopyReceipt, request:LibraryRequest, 
       if (response.status===404) row.sourceState="absent";
       else if (response.ok) {
         const value = await response.json();
-        if (value?._id===row.assetId) row.sourceState="present";
+        if (value?._id===row.assetId && value.user_metadata?.operationId===row.operationId) row.sourceState="present";
       }
     } catch { unavailable=true; }
   }
