@@ -23,7 +23,8 @@ type Row = { accountHome?:string; site: string; alsoRaisedIn?: string; plainReas
 const row = (site: string, reason: string, args: string[], plainExit = 2): Row => ({site, reason, args, plainExit});
 const rows: Row[] = [
   {...row("cli-main","conflicting-options",["analyze","--library","rushes","--query","opening","--remote-file","files/fixture"]),alsoRaisedIn:"services/shoot-search"},
-  {...row("cli-main","invalid-max-moments",["analyze","--library","rushes","--query","opening","--max-shoot-moments","private-example"]),alsoRaisedIn:"services/shoot-search"},
+  ...["-1","1.5","x"].map(limit=>({...row("cli-main","invalid-max-moments",
+    ["analyze","--library","rushes","--query","opening","--max-shoot-moments",limit]),alsoRaisedIn:"services/shoot-search"})),
   row("domain/engine-plan", "invalid-route", [...analyze, "--route", "private-example"]),
   row("domain/engine-plan", "route-conflict", [...analyze, "--route", "one-engine", "--grader", "twelvelabs"]),
   row("domain/engine-plan","route-conflict",["analyze","--library","rushes","--query","opening","--route","one-engine"]),

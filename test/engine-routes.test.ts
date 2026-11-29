@@ -1193,10 +1193,17 @@ async function shootFixture() {
     f.account.requests.length = f.account.requestMediaBytes.length = 0;
   };
   reset();
-  const shoot = (overrides:Partial<typeof f.options> & {grader?:string;proposer?:string;maxShootMoments?:number}={}) =>
-    new AnalysisOrchestrator(f.deps).analyzeShoot({...f.options,video:undefined,library:"rushes",query:["opening"],
+  const shoot = async (overrides:Partial<typeof f.options> & {grader?:string;proposer?:string;maxShootMoments?:number;query?:string[]}={}) => {
+    const reply=await new AnalysisOrchestrator(f.deps).analyzeShoot({...f.options,video:undefined,library:"rushes",query:["opening"],
       snapSettings:{gapMs:250,windowMs:1000},...overrides},{progress:{report:event=>{if(event.message) f.events.push(event.message)}}});
+    validateCliDocument("analyze",JSON.stringify({schemaVersion:1,...reply}));
+    return reply;
+  };
   return {...f,paths,library,first,second,third,shoot,reset,proposeSample,uploadedBytes};
+}
+
+function withoutRankedPaths<T extends {ranked:{path:string|null}[]}>(reply:T) {
+  return {...reply,ranked:reply.ranked.map(({path,...fields})=>fields)};
 }
 
 it("whole shoot skips a failed entry and searches the rest",async()=>{
@@ -1260,6 +1267,8 @@ it.each(["file-missing","fingerprint-mismatch"])("whole-shoot-three-recordings %
   validateCliDocument("analyze",JSON.stringify({schemaVersion:1,...reply}));
   expect(reply.counts).toMatchObject({hitRecordings:2,runs:1,unmeasured:1});
   expect(reply.results).toContainEqual({recordingSha256:f.second.recordingSha256,state:"unmeasured",reason});
+  expect(reply.ranked.find(row=>row.recordingSha256===f.second.recordingSha256)).toMatchObject({scheduled:false,path:f.paths[1]});
+  expect(reply.ranked.filter(row=>row.scheduled)).toHaveLength(reply.counts.scheduled);
   expect(reply.candidatesByFingerprint[f.second.recordingSha256]).toMatchObject({
     recording:f.second.recording,candidates:[{start:100,end:325,precisionMs:{start:9000,end:9000},basis:{start:"search-hit",end:"search-hit"}}]});
   expect(reply.candidatesByFingerprint).not.toHaveProperty(f.third.recordingSha256);
@@ -1344,9 +1353,23 @@ it.each([3,2])("keeps one hit per recording at B=1 and grades the top %i windows
       candidates:[{start,end:start+75}]});
   }
   expect(reply.counts).toMatchObject({hitRecordings:3,returned:3,kept:3,scheduled:limit,omitted:3-limit});
+  expect(reply.ranked.map(row=>row.scheduled)).toEqual(ranked.map((_,i)=>i<limit));
   const graded=f.account.requests.filter(r=>r.method==="POST" && r.path==="/analyze/tasks")
     .map(r=>JSON.parse(r.body).video.asset_id).sort();
   expect(graded).toEqual(ranked.slice(0,limit).map(entry=>entry.assetId).sort());
+});
+
+it.each([false,true])("shoot-limit-one-run with an unscheduled file removed=%s",async removed=>{
+  const f=await shootFixture();
+  if (removed) await rm(f.paths[2]!);
+  f.account.searchRows=video_id=>[{video_id,rank:video_id===f.first.indexedAssetId ? 1 : 2,start:4,end:13}];
+  const reply=await f.shoot({maxShootMoments:1});
+  expect(f.geminiRequests).toHaveLength(1);
+  expect(await readdir(f.options.outputRoot)).toHaveLength(1);
+  expect((await filesBelow(f.options.outputRoot)).filter(file=>file.path.endsWith("/manifest.json"))).toHaveLength(1);
+  expect(reply.results).toEqual([{recordingSha256:f.first.recordingSha256,state:"run",runId:expect.any(String)}]);
+  expect(reply.counts).toMatchObject({hitRecordings:3,returned:3,kept:3,scheduled:1,omitted:2,runs:1,unmeasured:0});
+  expect(reply.ranked.map(row=>row.scheduled)).toEqual([true,false,false]);
 });
 
 it("shoot-disclosure-before-request",async()=>{
@@ -1360,7 +1383,7 @@ it("shoot-disclosure-before-request",async()=>{
   const firstGrade=f.events.indexOf("wire:gemini");
   const beforeSearch=f.events.slice(0,firstWire).join("\n");
   expect(beforeSearch).toMatch(/Twelve Labs.*0 recordings.*0 (?:s|seconds).*0 bytes/i);
-  expect(beforeSearch).toMatch(/Gemini.*up to 3 recordings.*60 (?:s|seconds).*46 bytes/i);
+  expect(beforeSearch).toMatch(/Gemini grades at most 1 recordings, 20 seconds, 16 bytes/);
   expect(f.events.slice(firstWire,firstGrade).join("\n")).toMatch(/Gemini.*15 bytes/i);
   expect(f.account.requestMediaBytes.filter(Boolean)).toEqual([]);
   expect(f.uploadedBytes).toEqual(["first recording"]);
@@ -1375,7 +1398,7 @@ it("shoot-path-private",async()=>{
   const reply=await f.shoot();
   const files=await filesBelow(f.options.outputRoot);
   expect(files.some(row=>row.path.endsWith("/manifest.json"))).toBe(true);
-  const surfaces={reply,files:files.map(row=>row.body),events:f.events,libraryRequests:f.account.requests,graderRequests:f.geminiRequests};
+  const surfaces={reply:withoutRankedPaths(reply),files:files.map(row=>row.body),events:f.events,libraryRequests:f.account.requests,graderRequests:f.geminiRequests};
   for (const marker of ["PRIVATE_SHOOT_DIRECTORY","PRIVATE_SHOOT_NAME",f.root])
     expect(Object.keys(surfaces).filter(key=>JSON.stringify(surfaces[key as keyof typeof surfaces]).includes(marker)),marker).toEqual([]);
   expect(JSON.stringify(await filesBelow(f.deps.receiptDirectory))).toContain("PRIVATE_SHOOT_DIRECTORY");
@@ -1397,14 +1420,14 @@ it("serves the shoot reply from analyze without a recording or context provider"
     await program.parseAsync(["analyze","--library","rushes","--query","opening","--route","two-engines","--json",
       "--recipe-file",recipe,"--output",f.options.outputRoot,"--max-shoot-moments","1"],{from:"user"});
     const reply=validateCliDocument("analyze",stdout.mock.calls.map(([chunk])=>chunk).join(""));
-    expect(reply.counts).toMatchObject({hitRecordings:2,runs:2,scheduled:1,omitted:1,failedEntries:1});
+    expect(reply.counts).toMatchObject({hitRecordings:2,runs:1,scheduled:1,omitted:1,failedEntries:1});
     expect(f.events.filter(line=>/could not be indexed/i.test(line))).toEqual([
       expect.stringMatching(/^1 entry could not be indexed\..*deleted and added again\.\n$/),
     ]);
     expect(reply.enginePlan.disclosures[0]).toContain("0 bytes");
     expect(f.uploadedBytes).toHaveLength(1);
     const manifests=(await filesBelow(f.options.outputRoot)).filter(file=>file.path.endsWith("/manifest.json"));
-    expect(manifests).toHaveLength(2);
+    expect(manifests).toHaveLength(1);
     for (const {body} of manifests) {
       const manifest=JSON.parse(body);
       expect(manifest.enginePlan.disclosures[0]).toBe(reply.enginePlan.disclosures[0]);
@@ -1430,7 +1453,7 @@ it("shoot-path-private continues after one hit source fails clock verification",
   expect(JSON.parse(outcome!.body)).toMatchObject({candidates:{selected:1,failed:1},
     failures:[{reason:"invalid-reply",code:"evidence_out_of_range"}]});
   expect(reply.counts).toMatchObject({runs:1,unmeasured:0,hitRecordings:2});
-  expect(JSON.stringify([reply,f.events,await filesBelow(f.options.outputRoot)])).not.toContain("PRIVATE_SHOOT_NAME");
+  expect(JSON.stringify([withoutRankedPaths(reply),f.events,await filesBelow(f.options.outputRoot)])).not.toContain("PRIVATE_SHOOT_NAME");
 });
 
 it("continues the shoot when one hit recording cannot acquire snapshot storage",async()=>{
@@ -1446,7 +1469,7 @@ it("continues the shoot when one hit recording cannot acquire snapshot storage",
     ]);
     expect(reply.counts).toMatchObject({hitRecordings:2,runs:1,unmeasured:0});
     expect(f.uploadedBytes).toEqual([graded===f.first ? "first recording" : "second recording"]);
-    expect(JSON.stringify([reply,f.events])).not.toContain("PRIVATE_SHOOT_DIRECTORY");
+    expect(JSON.stringify([withoutRankedPaths(reply),f.events])).not.toContain("PRIVATE_SHOOT_DIRECTORY");
   } finally { create.mockRestore(); }
 });
 
@@ -1460,8 +1483,10 @@ it("shoot-groups-by-fingerprint grades adjacent cuts of one recording on their o
     return consume(cut,clock,audio,picture);
   });
   const indexed=[];
-  for (const [from,to] of [["0","10"],["10","20"]]) {
-    const run=await f.run({...searchRun,from,to});
+  const alias=join(f.root,"alias.mp4");
+  await writeFile(alias,await readFile(f.video));
+  for (const [from,to,video] of [["0","10",f.video],["10","20",alias]]) {
+    const run=await f.run({...searchRun,from,to,video});
     indexed.push(run.manifest.library!.find(entry=>entry.operation==="index")!);
   }
   const [left,right]=indexed;
@@ -1474,6 +1499,8 @@ it("shoot-groups-by-fingerprint grades adjacent cuts of one recording on their o
   const reply=await new AnalysisOrchestrator(f.deps).analyzeShoot({...f.options,video:undefined,library:"rushes",
     query:["opening"],grader:"twelvelabs",detailConcurrency:2});
   expect(reply.counts).toMatchObject({hitRecordings:1,runs:1,scheduled:2,omitted:0});
+  validateCliDocument("analyze",JSON.stringify({schemaVersion:1,...reply}));
+  expect(reply.ranked.map(row=>row.path)).toEqual([f.video,alias]);
   expect(reply.candidatesByFingerprint[left.recordingSha256]?.candidates.map(row=>[row.start,row.end])).toEqual([[200,250],[250,300]]);
   const grades=f.account.requests.filter(r=>r.method==="POST" && r.path==="/analyze/tasks").map(r=>JSON.parse(r.body));
   expect(grades).toHaveLength(2);
@@ -1563,6 +1590,60 @@ async function routeCli(f: Awaited<ReturnType<typeof fixture>>, source: "ambient
 
 const shootArgs = ["analyze","--json","--library","rushes","--query","opening"];
 
+it.each(["missing","command"] as const)("previews and searches with zero grading windows and a %s grader key",async source=>{
+  const f=await shootFixture();
+  try {
+    const cli=await routeCli(f,"ambient-only");
+    if (source==="command") {
+      const report=cli.config.keyReport.bind(cli.config);
+      vi.spyOn(cli.config,"keyReport").mockImplementation(engine=>engine==="twelvelabs" ? report(engine) :
+        {source:"command",present:true,state:"unverified"});
+    }
+    const key=vi.spyOn(cli.config,"providerKey");
+    vi.spyOn(await import("../src/services/analyze.js"),"createDefaultAnalysisOrchestrator")
+      .mockImplementation(()=>new AnalysisOrchestrator(f.deps));
+    const args=[...shootArgs,"--query","closing","--max-shoot-moments","0","--grader","gemini",
+      "--recipe-file",join(f.root,"recipe.json"),"--output",f.options.outputRoot];
+    const route={proposer:{engine:"twelvelabs",model:"marengo3.0",source:"flag"},grader:{engine:"none",model:null,source:"flag"}};
+    const preview=validateCliDocument("analyze",await cli.invoke([...args,"--dry-run"]));
+    expect(preview.keys.gemini.present).toBe(source==="command");
+    expect(preview.keys.twelvelabs.present).toBe(true);
+    expect(preview.enginePlan).toMatchObject({planned:route,expected:route,used:null,retention:{gemini:null}});
+    expect(key).not.toHaveBeenCalled();
+    expect(f.account.requests).toEqual([]);
+    const io=await import("node:fs/promises");
+    const stats=vi.spyOn(io,"stat"),opens=vi.spyOn(io,"open");
+    const reply=validateCliDocument("analyze",await cli.invoke(args));
+    expect(key.mock.calls).toEqual([["twelvelabs"]]);
+    expect([...stats.mock.calls,...opens.mock.calls].some(([path])=>f.paths.includes(String(path)))).toBe(false);
+    expect(reply.enginePlan).toMatchObject({planned:route,used:route,expected:null,retention:{gemini:null,twelvelabs:"keep"}});
+    expect(reply.enginePlan).not.toHaveProperty("graderToldClaim");
+    expect(reply.enginePlan.disclosures.slice(0,2)).toEqual([
+      "Twelve Labs receives the search query only. 0 recordings, 0 seconds, 0 bytes of media.",
+      "Nothing is graded: the shoot limit is 0. No recording is opened or sent.",
+    ]);
+    expect(reply.results).toEqual([]);
+    expect(reply.counts).toMatchObject({hitRecordings:2,returned:4,kept:4,scheduled:0,omitted:4,unmeasured:0,runs:0});
+    const sources=[f.first,f.second].sort((a,b)=>a.recordingSha256.localeCompare(b.recordingSha256));
+    const expected=[1,2].flatMap(queryOrdinal=>sources.map(entry=>{
+      const recordingSha256=entry.recordingSha256;
+      const candidateId=reply.candidatesByFingerprint[recordingSha256].candidates[queryOrdinal-1].id;
+      return {recordingSha256,candidateId,queryOrdinal,rank:1,scheduled:false,path:f.paths[entry===f.first ? 0 : 1]};
+    }));
+    expect(reply.ranked).toEqual(expected);
+    const plain=await cli.invoke(args.filter(arg=>arg!=="--json"));
+    expect(plain.trimEnd().split("\n")).toEqual([...expected.map(row=>[row.rank,row.queryOrdinal,row.recordingSha256,
+      row.candidateId,"unscheduled",row.path].join("\t")),"2 hit recordings, 0 runs, 0 unmeasured."]);
+    f.account.searchRows=()=>[];
+    const empty=validateCliDocument("analyze",await cli.invoke(args));
+    expect(empty).toMatchObject({ranked:[],results:[],counts:{scheduled:0,runs:0,omitted:0}});
+    expect(f.geminiRequests).toEqual([]);
+    expect(f.uploadedBytes).toEqual([]);
+    expect(f.account.requests.filter(r=>r.method==="POST").every(r=>r.path==="/search")).toBe(true);
+    await expect(stat(f.options.outputRoot)).rejects.toMatchObject({code:"ENOENT"});
+  } finally {vi.restoreAllMocks();}
+});
+
 it.each(["ambient-only","ambient"] as const)("names the shoot finder and discloses each recipient before contact (%s)",async source=>{
   const f=await shootFixture();
   try {
@@ -1581,8 +1662,8 @@ it.each(["ambient-only","ambient"] as const)("names the shoot finder and disclos
     expect(first).toBeGreaterThan(0);
     const disclosures=f.events.slice(0,first).join("\n");
     expect(disclosures).toMatch(/Twelve Labs.*query only.*0 recordings, 0 seconds, 0 bytes/);
-    expect(disclosures).toContain(grader==="gemini" ? "Gemini grades up to 3 recordings, 60 seconds, 46 bytes"
-      : "Twelve Labs grades up to 3 indexed recordings, 60 seconds, 0 new recording bytes");
+    expect(disclosures).toContain(grader==="gemini" ? "Gemini grades at most 3 recordings, 60 seconds, 46 bytes"
+      : "Twelve Labs grades at most 3 indexed recordings, 60 seconds, 0 new recording bytes");
   } finally {vi.restoreAllMocks();}
 });
 

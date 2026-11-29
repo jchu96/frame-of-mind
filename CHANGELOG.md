@@ -5,6 +5,7 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+- Whole-shoot searches now create runs only for recordings with scheduled windows. The reply lists every kept window in grading order with its local library-entry path. Use `--max-shoot-moments 0` to return that list without opening or grading a recording.
 - After replacing a key for the same provider account, a live library list, add, search or delete can reclaim kept receipts using provider evidence. Duplicate uploads are reported with their receipt IDs so the operator can choose which to remove. A refused first index lookup leaves no receipt.
 - Live library listing keeps the last known rows when a library is busy or a provider read fails. Each live row reports `checkedInThisRun`, and stderr names each affected library once.
 - Follow-up for scratch cleanup after key rotation. Pending cleanup of a run-retention copy made under an earlier key is not retried with the new key.

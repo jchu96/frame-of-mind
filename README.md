@@ -54,13 +54,14 @@ verify the frame count locally. [Premiere Pro walkthrough](docs/EDITING_WORKFLOW
 frameofmind library add --library rushes recording.mp4 --json
 frameofmind analyze --source none --video recording.mp4 --library rushes --query "opening remarks"
 frameofmind analyze --library rushes --query "opening remarks" --max-shoot-moments 6 --json
+frameofmind analyze --library rushes --query "opening remarks" --max-shoot-moments 0 --json
 frameofmind library list --json --local
 frameofmind library delete <receipt-id> --json
 ```
 
 On `analyze`, naming a library selects Twelve Labs for that run, even with a generic Twelve Labs key. In the search above, Twelve Labs receives the phrase and searches the recording, and Gemini grades the hits when its key is available. Add `--dry-run` to preview the recipients before uploading.
 
-Omit the recording to search the whole shoot. Read the candidates by recording fingerprint and follow each measured run by its run ID. Missing or changed files keep their indexed claims with an unmeasured reason.
+Omit the recording to search the whole shoot. A shoot limit of 0 returns ranked hits and their saved local paths without opening a recording or creating a run. For a positive limit, follow each measured run by its run ID. A scheduled recording whose file is missing or changed keeps its indexed claims with an unmeasured reason.
 
 What the run adds stays until you delete it or the provider's index expires. After a key rotation, a live list reports how many receipts the provider proved belong to the same account in `adopted`. It checks the index entry and source asset separately. Each live row has `checkedInThisRun`. If a library is busy or a read fails, its unchecked rows show their last known state and stderr names the library and reason. Local listing shows all last known rows and whether each belongs to the current key. Without an available key or a stored account scope, ownership is unknown. A timed-out run can resume with the same recording, selection and library. If indexing failed, the list shows `failed` and `index-failed`. Delete that receipt before adding the recording again, or analyse the file on its own. [Engine contract](docs/ENGINE_CONTRACT.md)
 
