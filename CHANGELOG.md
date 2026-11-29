@@ -5,10 +5,35 @@ Semantic Versioning.
 
 ## [Unreleased]
 
-- Whole-shoot searches now create runs only for recordings with scheduled windows. The reply lists every kept window in grading order with its local library-entry path. Use `--max-shoot-moments 0` to return that list without opening or grading a recording.
-- After replacing a key for the same provider account, a live library list, add, search or delete can reclaim kept receipts using provider evidence. Duplicate uploads are reported with their receipt IDs so the operator can choose which to remove. A refused first index lookup leaves no receipt.
-- Live library listing keeps the last known rows when a library is busy or a provider read fails. Each live row reports `checkedInThisRun`, and stderr names each affected library once.
-- Follow-up for scratch cleanup after key rotation. Pending cleanup of a run-retention copy made under an earlier key is not retried with the new key.
+## [0.6.12] - 2026-11-29
+
+A fix release for named libraries: after a key change, and for a search across a whole library. **In 0.6.10 and 0.6.11, replacing the Twelve Labs key for the same account made the tool a stranger to everything it kept there:** each kept receipt was tied to the key that made it, so with a new key a search matched none of its hits, `library add` uploaded and indexed the same recording a second time, and `library delete` answered that it did not find the receipt (`NOT_FOUND`). Nothing was lost at the provider, but the tool could no longer reach it.
+
+**In 0.6.11, a search across a library did local work for every recording with a hit, whatever its limit.** With `--max-shoot-moments 1` over a large library it copied, hashed and probed each such recording and wrote an empty run folder for it, and its first lines named the whole library as the bound. One search of 179 entries with a limit of 1 reported 155 runs and took eight minutes. No recording beyond the limit was uploaded.
+
+### Fixed
+
+- **A new key for the same account takes its receipts back.** A kept receipt now belongs to the account that holds its resources, shown at the provider, not to the key. Before a live `library list`, a `library add`, a run or a search that names a library, or a `library delete`, the tool reads the receipt's source at the provider with the key in use. Only when that source carries the receipt's own operation id, and nothing else it reads contradicts the receipt, is the receipt taken over ("adopted"). What is stored on this machine never decides this on its own. A receipt whose proof fails stays as it was: nothing is written, nothing is deleted. When the proof cannot be read (a network or provider failure), a run that names the library stops before any footage or search is sent, so that a failed read never causes a second upload.
+- **What adoption writes.** The receipt file keeps exactly the fields it had, and 0.6.11 still reads it. Each adoption adds one dated line to `library-adoptions.log`, a private file beside the receipt directory. A run says once on stderr how many receipts it adopted, and the live list reply carries `adopted`.
+- **A live `library list` shows every kept receipt.** A library it could not check in this run, because another run is working on it or a read failed, is still listed from the last known state. Each row of a live list carries `checkedInThisRun`; stderr names each library that was not checked and why (`busy` or `network`); nothing is written for those rows. A failed read no longer rewrites the receipt. A key the provider refuses now fails the list with `KEY_REFUSED`.
+- **Two receipts for one recording are named.** Someone who added a recording again with a new key under 0.6.10 or 0.6.11 has two real copies in one library. Both are adopted. A search uses both; adding or running that recording with the library named is refused before any upload, with the new fixed reason `duplicate-entry` and both receipt ids, so that you can remove one with `library delete`. The tool never removes one by itself.
+- **A refused key leaves no receipt.** A run with a library named, whose key the provider refuses on the first read, no longer leaves an unconfirmed receipt behind. Such receipts left by 0.6.10 or 0.6.11 are not touched.
+- **A search across a library does only the work its limit names.** A recording with no window inside `--max-shoot-moments` gets no run: no copy, no upload, no engine call, no run folder and no row in `results`. `counts.runs` never exceeds `counts.scheduled`. The first lines on stderr now state a bound that holds: at most as many recordings as the limit, with the seconds and bytes of the largest ones. A recording outside the limit whose file is missing is no longer reported as `unmeasured`, because the file is not looked at.
+- **Hits alone.** `--max-shoot-moments 0` is now accepted: it searches and ranks and grades nothing. It needs no Gemini key, opens no recording, writes nothing under the output folder and exits 0. The engine plan shows the grader as `none`.
+- **The reply says the order.** The `--json` reply of a search across a library gains the list `ranked`: every kept window in the order scheduling uses, each with the recording's fingerprint, the candidate id, the rank, the query's ordinal, whether it was scheduled, and the path of the library entry that produced it, as this machine's receipt holds it. The path is local output only and is sent nowhere. `rank` is per query, so rows of two different queries are not comparable by rank; the order across queries is the scheduling order. Without `--json` each row is printed as one tab-separated line before the present lines. A parser that refuses unknown fields must allow `ranked`.
+
+### Not covered
+
+- A copy made for one run (no library) whose deletion was still pending under an earlier key is not retried with the new key. A named library is not affected.
+- A receipt that never got a source at the provider, and an upload in pieces that did not finish, are not adopted and stay as they are.
+
+### What was run live, and what was not
+
+- Run live on this fix, with a new key for the account that made a made-up library: a run that names the library adopted its receipt and graded its hit; `library add` of the same recording resumed the receipt with no second upload; a live list adopted a receipt and reported it; the receipt file gained and lost no field, and 0.6.11 read the directory afterwards; a refused key left no receipt; a library that another run was working on was listed as not checked, with its line on stderr.
+- Also run live for the first time: a whole-shoot search over two recordings, which reported two runs, no unmatched hit and four graded windows. The grader rejected all four.
+- Run live on the search change, on a made-up library of two recordings: a limit of 1 gave one run, one run folder and one upload, and the first lines said at most one recording; a limit of 4 gave two runs as before; a limit of 0 with no Gemini key gave the ranked list, no run and no output folder, and exit 0.
+- A library whose receipts are all deleted was run live on the release candidate (add, delete, add again: a new receipt, indexed; both copies then deleted and gone at the provider by id). It has no test.
+- Not seen live: a search hit that the grader accepted, a source that belongs to another account, and the `duplicate-entry` refusal. These rest on stand-ins in the tests.
 
 ## [0.6.11] - 2026-11-28
 
