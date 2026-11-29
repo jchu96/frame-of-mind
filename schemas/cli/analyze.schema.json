@@ -45,7 +45,7 @@
     },
     "role": {
       "type":"object","required":["engine","model","source"],
-      "properties":{"engine":{"type":"string"},"model":{"type":["string","null"]},"source":{"enum":["flag","recipe","default","file"]}}
+      "properties":{"engine":{"enum":["gemini","twelvelabs","file","none"]},"model":{"type":["string","null"]},"source":{"enum":["flag","recipe","default","file"]}}
     },
     "route": {"type":"object","required":["proposer","grader"],"properties":{"proposer":{"$ref":"#/definitions/role"},"grader":{"$ref":"#/definitions/role"}}},
     "nullableRoute": {"anyOf":[{"$ref":"#/definitions/route"},{"type":"null"}]},
@@ -116,6 +116,7 @@
         "enginePlan",
         "library",
         "candidatesByFingerprint",
+        "ranked",
         "results",
         "counts"
       ],
@@ -158,6 +159,16 @@
               }
             }
           }
+        },
+        "ranked": {
+          "type":"array",
+          "items":{"type":"object","additionalProperties":false,
+            "required":["recordingSha256","candidateId","rank","queryOrdinal","scheduled","path"],
+            "properties":{
+              "recordingSha256":{"$ref":"#/definitions/proposal_digest"},"candidateId":{"type":"string","minLength":1},
+              "rank":{"$ref":"#/definitions/proposal_positive"},"queryOrdinal":{"$ref":"#/definitions/proposal_positive"},
+              "scheduled":{"type":"boolean"},"path":{"type":["string","null"]}
+            }}
         },
         "results": {
           "type": "array",

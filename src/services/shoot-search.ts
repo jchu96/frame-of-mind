@@ -16,6 +16,7 @@ import { sha256File } from "../lib/files.js";
 import type { AnalyzeExecutionOptions, AnalyzeResult, VideoOnlyAnalyzeOptions } from "./analyze.js";
 
 export type ShootOptions=Omit<VideoOnlyAnalyzeOptions,"video"> & {video?:string;library:string;maxShootMoments?:number};
+type RankedWindow={recordingSha256:string;candidateId:string;rank:number;queryOrdinal:number;scheduled:boolean;path:string|null};
 type Result={recordingSha256:string} & (
   {state:"run";runId:string} | {state:"unmeasured";reason:"file-missing"|"fingerprint-mismatch"} |
   {state:"failed";receiptId:string;reason?:EngineReason | CandidateFailureCode | "unexpected_failure"}
@@ -71,11 +72,11 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
     throw new UsageError("conflicting-options","Conflicting whole-shoot options.");
   }
   checkRoles({...options,query:queries},false,options.recipe.engines);
-  if (!Number.isSafeInteger(limit) || limit<=0) throw new UsageError("invalid-max-moments","Invalid shoot moment limit.");
+  if (!Number.isSafeInteger(limit) || limit<0) throw new UsageError("invalid-max-moments","Invalid shoot moment limit.");
   if (options.routeDecision) requireShootRoute(options.routeDecision);
   const key=options.twelvelabsKey;
   if (!key) throw new ContractError("KEY_MISSING",shootFailureMessage,{engine:"twelvelabs",phase:"prepare",sent:false});
-  const plan=enginePlan({...options,recipe:options.recipe.engines,file:false,model:deps.model,search:true,preview:false,
+  const plan=enginePlan({...options,recipe:options.recipe.engines,file:false,model:deps.model,search:true,hitsOnly:limit===0,preview:false,
     available:!!options.apiKey,twelveAvailable:true,retention:options.retention ?? (options.keepUpload ? "provider" : "run")});
   const grader=plan.used!.grader.engine==="gemini" ? "Gemini" : "Twelve Labs";
   const lines:string[]=[];
@@ -101,29 +102,43 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
   const catalog=ledger.records.filter(({receipt:r})=>r.accountScope===scope && r.library===options.library &&
     r.retention==="keep" && r.model===MARENGO_MODEL && r.step!=="delete" && r.recording && r.indexedAssetId && r.indexId);
   const files=new Map(catalog.map(row=>[row.receipt.recordingSha256,row]));
-  let recordings=0,bytes=0,seconds=0;
-  for (const {receipt,localPath} of files.values()) {
-    const info=localPath && await stat(localPath).catch(()=>undefined);
-    if (!info || !info.isFile()) continue;
-    recordings++; bytes+=info.size;
+  await disclose("Twelve Labs receives the search query only. 0 recordings, 0 seconds, 0 bytes of media.");
+  const duration=({receipt}:{receipt:CopyReceipt})=>{
     const r=receipt.recording!;
     const end=Number(r.length ?? receipt.sentSpan[1]);
-    seconds+=r.unit==="tick" ? end*r.tick.num/r.tick.den : end*r.rate.den/r.rate.num;
+    return r.unit==="tick" ? end*r.tick.num/r.tick.den : end*r.rate.den/r.rate.num;
+  };
+  let queueSeconds=0;
+  if (limit===0) {
+    for (const row of files.values()) queueSeconds+=duration(row);
+    await disclose("Nothing is graded: the shoot limit is 0. No recording is opened or sent.");
+  } else {
+    const present=new Map<string,{seconds:number;bytes:number}>();
+    for (const row of catalog) {
+      const info=row.localPath && await stat(row.localPath).catch(()=>undefined);
+      if (!info || !info.isFile()) continue;
+      const hash=row.receipt.recordingSha256,previous=present.get(hash);
+      present.set(hash,{seconds:Math.max(previous?.seconds ?? 0,duration(row)),bytes:Math.max(previous?.bytes ?? 0,info.size)});
+    }
+    const recordings=Math.min(limit,present.size);
+    const durations=[...present.values()].map(row=>row.seconds);
+    queueSeconds=durations.reduce((sum,n)=>sum+n,0);
+    const largest=(values:number[])=>values.sort((a,b)=>b-a).slice(0,recordings).reduce((sum,n)=>sum+n,0);
+    const seconds=largest(durations);
+    if (grader==="Gemini") await disclose("Gemini grades at most "+recordings+" recordings, "+seconds+" seconds, "+largest([...present.values()].map(row=>row.bytes))+
+      " bytes, plus the scheduled stills and scoped context disclosed before grading.");
+    else await disclose("Twelve Labs grades at most "+recordings+" indexed recordings, "+seconds+
+      " seconds, 0 new recording bytes. Stills and scoped context are disclosed before grading.");
+    if (!plan.graderToldClaim) await disclose("The proposal claim is withheld from the grader.");
   }
-  await disclose("Twelve Labs receives the search query only. 0 recordings, 0 seconds, 0 bytes of media.");
-  if (grader==="Gemini") await disclose("Gemini grades up to "+recordings+" recordings, "+seconds+" seconds, "+bytes+
-    " bytes, plus the scheduled stills and scoped context disclosed before grading.");
-  else await disclose("Twelve Labs grades up to "+recordings+" indexed recordings, "+seconds+
-    " seconds, 0 new recording bytes. Stills and scoped context are disclosed before grading.");
-  if (!plan.graderToldClaim) await disclose("The proposal claim is withheld from the grader.");
   await disclose("Library entries stay until you delete them or the provider's index expires."+
-    (grader==="Gemini" ? " Gemini upload retention: "+plan.retention.gemini+"." : ""));
+    (plan.retention.gemini ? " Gemini upload retention: "+plan.retention.gemini+"." : ""));
   const request=(path:string,init?:RequestInit)=>checkedTwelveRequest(transport,deps.sleep,execution.signal,"propose",path,init);
   const candidatesByFingerprint:Record<string,CandidatesDocument>={};
   const results:Result[]=[];
   const counts={hitRecordings:0,runs:0,unmeasured:0,unmatchedHits:0,failedEntries:0,returned:0,kept:0,scheduled:0,omitted:0};
-  const reply={library:options.library,candidatesByFingerprint,results,counts,enginePlan:plan};
   const receiptsByEntry=new Map<string,CopyReceipt>();
+  const pathsByEntry=new Map<string,string|undefined>();
   let outcome:Awaited<ReturnType<typeof searchLibrary>>;
   try {
     const lookup=await (await request("/indexes?index_name="+encodeURIComponent(options.library))).json();
@@ -137,12 +152,13 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
       if (recording.recordingSha256!==r.recordingSha256 || entries.has(r.indexedAssetId!)) throw invalidLibraryReply();
       const rate=recording.unit==="tick" ? {num:recording.tick.den,den:recording.tick.num} : recording.rate;
       receiptsByEntry.set(r.indexedAssetId!,r);
+      pathsByEntry.set(r.indexedAssetId!,row.localPath);
       entries.set(r.indexedAssetId!,{recording,rate,from:BigInt(r.sentSpan[0]),end:BigInt(r.sentSpan[1])});
     }
     const failed=new Set<string>();
     const checkEntry=async (r:CopyReceipt,wait:boolean)=>{
       const begin=Date.parse(deps.now());
-      const limitMs=(options.indexWaitSeconds ?? Math.ceil(900+seconds/2))*1000;
+      const limitMs=(options.indexWaitSeconds ?? Math.ceil(900+queueSeconds/2))*1000;
       let nextLine=30_000;
       for (;;) {
         const e=await (await request(entryPath(r))).json();
@@ -210,34 +226,47 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
   counts.unmatchedHits=outcome.unmatchedHits;
   counts.returned=outcome.returned;
   if (counts.unmatchedHits) await disclose("Unmatched hits in the shared index: "+counts.unmatchedHits+".");
-  const ranked:{hash:string;rank:number;ordinal:number;start:number}[]=[];
+  const windows:(RankedWindow & {start:number})[]=[];
   for (const hash of [...outcome.matched].sort()) {
     const search=outcome.sources.get(hash)!;
     candidatesByFingerprint[hash]={schemaVersion:1,recording:files.get(hash)!.receipt.recording!,candidates:search.candidates};
     counts.kept+=search.receipt.queries.reduce((n,q)=>n+q.kept,0);
     counts.omitted+=search.receipt.omittedByLimit;
-    for (const group of search.groups.slice(0,budget)) ranked.push({hash,rank:group.best,ordinal:group.ordinal,start:group.hits[0]!.row.start});
+    for (const group of search.groups.slice(0,budget)) {
+      const {id,start}=group.hits[0]!.row;
+      windows.push({recordingSha256:hash,candidateId:id,rank:group.best,queryOrdinal:group.ordinal,start,
+        scheduled:false,path:pathsByEntry.get(group.entryId) ?? null});
+    }
   }
   counts.hitRecordings=outcome.matched.size;
-  ranked.sort((a,b)=>a.rank-b.rank || a.ordinal-b.ordinal || (a.hash<b.hash ? -1 : a.hash>b.hash ? 1 : 0) || a.start-b.start);
-  const scheduled=new Map<string,number>();
-  for (const {hash} of ranked.slice(0,limit)) scheduled.set(hash,(scheduled.get(hash) ?? 0)+1);
-  counts.scheduled=Math.min(limit,ranked.length);
-  counts.omitted+=ranked.length-counts.scheduled;
+  windows.sort((a,b)=>a.rank-b.rank || a.queryOrdinal-b.queryOrdinal ||
+    (a.recordingSha256<b.recordingSha256 ? -1 : a.recordingSha256>b.recordingSha256 ? 1 : 0) || a.start-b.start);
+  const ranked=windows.map(({start,...row})=>row);
+  const scheduled=new Map<string,RankedWindow[]>();
+  for (const row of ranked.slice(0,limit)) {
+    const selected=scheduled.get(row.recordingSha256);
+    if (selected) selected.push(row);
+    else scheduled.set(row.recordingSha256,[row]);
+  }
+  counts.omitted+=ranked.length;
   for (const [hash,document] of Object.entries(candidatesByFingerprint)) {
+    const selected=scheduled.get(hash) ?? [];
+    if (selected.length===0) continue;
     execution.signal?.throwIfAborted();
     const {localPath,receipt}=files.get(hash)!;
     const search=outcome.sources.get(hash)!;
-    const take=scheduled.get(hash) ?? 0;
+    const take=selected.length;
     search.receipt.omittedByLimit+=document.candidates.length-take;
     try {
-      const run=await withSnapshot(localPath,hash,execution,video=>deps.grade({...options,video,contextMode:"none"},
-        {entries:receiptsByEntry,search,document,scheduled:take,plan,disclose}));
+      const run=await withSnapshot(localPath,hash,execution,video=>{
+        for (const row of selected) row.scheduled=true;
+        counts.scheduled+=take;
+        counts.omitted-=take;
+        return deps.grade({...options,video,contextMode:"none"},{entries:receiptsByEntry,search,document,scheduled:take,plan,disclose});
+      });
       if (typeof run==="string") {
         results.push({recordingSha256:hash,state:"unmeasured",reason:run});
         counts.unmeasured++;
-        counts.scheduled-=take;
-        counts.omitted+=take;
         continue;
       }
       const outcome=run.outcome;
@@ -258,5 +287,5 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
         reason:reason ?? (error instanceof CandidateAnalysisError ? error.code : "unexpected_failure")});
     }
   }
-  return reply;
+  return {library:options.library,candidatesByFingerprint,ranked,results,counts,enginePlan:plan};
 }
