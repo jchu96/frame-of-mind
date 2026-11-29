@@ -27,9 +27,10 @@ it("reads released failure rows and restricts grading diagnostics in both outcom
   for (const schemaVersion of [1, 2]) {
     const row = { candidateOrdinal: 1, start: "00:00:00", end: "00:00:01", code: "generation_failed", attempts: 1,
       ...(schemaVersion === 2 && { exactSpan }) };
-    const diagnostics = { provider: { class: "no_reply" }, sends: 2 };
+    const diagnostics = { provider: { class: "no_reply", fault: "PROVIDER_UNREACHABLE" }, sends: 2 };
     for (const [fields, valid] of [
       [{}, true], [diagnostics, true], [{ ...diagnostics, code: "invalid_json" }, false],
+      [{ provider: { class: "no_reply" } }, false], [{ provider: { ...diagnostics.provider, status: 403 } }, false],
       [{ sends: 6 }, false], [{ sends: 0 }, false], [{ provider: { class: "no_reply", fault: "private text" } }, false],
     ] as const) {
       const outcome = { schemaVersion, runId: "test", status: "failed", failures: [{ ...row, ...fields }],

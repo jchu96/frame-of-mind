@@ -24,8 +24,9 @@ const generationProviderSchema = z.strictObject({
   class: z.enum(["refused", "not_found", "rate_limited", "other", "no_reply"]),
   status: z.number().finite().optional(),
   fault: z.enum(Object.keys(faultExits) as FaultCode[]).optional(),
-}).refine(provider => provider.class !== "no_reply" || provider.status === undefined, {
-  path: ["status"], message: "A call without a reply has no HTTP status.",
+}).refine(provider => provider.class !== "no_reply" ||
+  (provider.status === undefined && provider.fault === "PROVIDER_UNREACHABLE"), {
+  message: "no_reply requires PROVIDER_UNREACHABLE and an absent HTTP status.",
 });
 
 const failureFields = {

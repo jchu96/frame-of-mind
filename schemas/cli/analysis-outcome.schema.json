@@ -40,7 +40,7 @@
     "provider": {
       "type": "object", "additionalProperties": false, "required": ["class"],
       "if": {"properties": {"class": {"const": "no_reply"}}},
-      "then": {"properties": {"status": false}},
+      "then": {"required": ["fault"], "properties": {"status": false, "fault": {"const": "PROVIDER_UNREACHABLE"}}},
       "properties": {
         "class": {"enum": ["refused", "not_found", "rate_limited", "other", "no_reply"]},
         "status": {"type": "number"},

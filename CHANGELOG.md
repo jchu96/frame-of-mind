@@ -7,7 +7,7 @@ Semantic Versioning.
 
 ### Fixed
 
-- A direct grading call that gets no HTTP status now retries once within its five-send limit. If grading still fails, the candidate row records the final provider classification and how many times the generation was sent. The missing-reply case is covered with a stand-in and awaits observation during a live stall.
+- Direct grading now retries once within its five-send limit when the client receives no HTTP status and recognizes a network failure or its own deadline. A final failure of that kind reads `no_reply`. An unrecognized stall reads `other` and gets no retry. Failed grading rows also record how many calls the client received for the failing generation. Stand-ins cover the retry while a live stall remains unobserved.
 
 ## [0.6.12] - 2026-11-29
 

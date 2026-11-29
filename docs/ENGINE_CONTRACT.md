@@ -165,7 +165,9 @@ For a placed hit the item keeps only stills inside its exact source span, includ
 
 In `analysis-outcome.json`, `attempts` counts structured generations. A first-generation failure has `attempts: 1`. A failure during schema repair has `attempts: 2`, because the first generation returned a reply. A skipped candidate can have `attempts: 0` in outcome version 2.
 
-Only a `generation_failed` row can carry the optional fields `provider` and `sends`. Direct grading writes `sends` as an integer from 1 to 5 counting every request for the failing generation, including status retries. `provider.class` is `refused`, `not_found`, `rate_limited`, `other` or `no_reply`. A call that ended without an HTTP status gets `no_reply`. When available, `provider.status` holds the numeric HTTP status and `provider.fault` holds a fixed tool code such as `PROVIDER_UNREACHABLE`. An older row can omit both fields. [Outcome JSON Schema](../schemas/cli/analysis-outcome.schema.json)
+Only a `generation_failed` row can carry the optional fields `provider` and `sends`. Direct grading writes `sends` as an integer from 1 to 5 counting calls to the client for the failing generation, including retries. A client that rejects a call before transmission still counts once. Older rows can omit both fields.
+
+`provider.class` is `refused`, `not_found`, `rate_limited`, `other` or `no_reply`. The row includes the HTTP status and fixed fault code when available. If the client reports no HTTP status and identifies its own deadline or a network failure (`PROVIDER_UNREACHABLE`), the grader retries once within the send limit. A final failure of that kind reads `no_reply`. A stall the client cannot identify and other errors without a status read `other` and get no retry. [Outcome JSON Schema](../schemas/cli/analysis-outcome.schema.json)
 
 ## Search a whole shoot
 
