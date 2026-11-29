@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { readAccountHome } from "../cli-launch.js";
 import { userSettingsPath } from "../key-command-settings.js";
-import { removeKept } from "./library-resources.js";
+import { proveKeptReceipt, removeKept } from "./library-resources.js";
 import { lease } from "./job-record.js";
 import { trustedDirectory } from "./job-path.js";
 import { copyReceipt, remoteId, type CleanupCall, type CopyReceipt } from "../domain/engine-receipts.js";
@@ -55,20 +55,25 @@ async function privateDir(dir:string, create:boolean) {
   return true;
 }
 
+async function readReceiptFile<T extends Listed>(directory:string, file:string, schema:{parse:(input:unknown)=>T}) {
+  const handle = await open(join(directory,file),constants.O_NOFOLLOW | constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const info = await handle.stat();
+    const entry = await lstat(join(directory,file));
+    if (!entry.isFile() || entry.dev !== info.dev || entry.ino !== info.ino) throw new Error("Unsafe receipt entry.");
+    if (!info.isFile() || info.size > 16_384 || info.nlink !== 1 || (process.geteuid && (info.uid !== process.geteuid() || !(info.mode & 0o400) || (info.mode & 0o077)))) throw new Error("Unsafe receipt file.");
+    const row = schema.parse(JSON.parse(await handle.readFile("utf8")));
+    if (row.receipt.receiptId+".json" !== file) throw new Error("Mismatched receipt identity.");
+    return row;
+  } finally { await handle.close(); }
+}
+
 async function pendingRecords<T extends Listed>(directory:string, includeDeleted:boolean, schema:{parse:(input:unknown)=>T}) {
   const found:T[] = [];
   for (const file of await readdir(directory)) {
     if (!/^[a-f0-9-]{36}\.json$/.test(file)) continue;
-    const handle = await open(join(directory,file),constants.O_NOFOLLOW | constants.O_RDONLY | constants.O_NONBLOCK);
-    try {
-      const info = await handle.stat();
-      const entry = await lstat(join(directory,file));
-      if (!entry.isFile() || entry.dev !== info.dev || entry.ino !== info.ino) throw new Error("Unsafe receipt entry.");
-      if (!info.isFile() || info.size > 16_384 || info.nlink !== 1 || (process.geteuid && (info.uid !== process.geteuid() || !(info.mode & 0o400) || (info.mode & 0o077)))) throw new Error("Unsafe receipt file.");
-      const row = schema.parse(JSON.parse(await handle.readFile("utf8")));
-      if (row.receipt.receiptId+".json" !== file) throw new Error("Mismatched receipt identity.");
-      if (includeDeleted || row.receipt.state !== "deleted") found.push(row);
-    } finally { await handle.close(); }
+    const row=await readReceiptFile(directory,file,schema);
+    if (includeDeleted || row.receipt.state!=="deleted") found.push(row);
   }
   return found;
 }
@@ -91,9 +96,9 @@ export function readLibraryListReceipts(directory?:string) {
   return scanReceipts(directory,false,false,listed);
 }
 
-// A live listing can reconcile only receipts that identify their account.
-export async function readScopedListReceipts(directory?:string):Promise<ReceiptScan> {
-  const scan = await readLibraryListReceipts(directory);
+// Named operations and live listing can reconcile only scoped receipts.
+export async function readScopedListReceipts(directory?:string, create=false, includeDeleted=false):Promise<ReceiptScan> {
+  const scan = await scanReceipts(directory,create,includeDeleted,listed);
   return scan.readable ? {...scan,records:scan.records.filter((row):row is Saved=>row.receipt.accountScope !== undefined)} : scan;
 }
 
@@ -113,6 +118,121 @@ export function knownIndexExpiries(scan:ReceiptScan|undefined, name:string|undef
   return [...new Set(dates)].sort();
 }
 
+async function writeSavedReceipt(directory:string, saved:Saved, signal?:AbortSignal) {
+  const path = join(directory,saved.receipt.receiptId+".json");
+  const tmp = join(directory,"."+randomUUID());
+  try {
+    const handle = await open(tmp,"wx",0o600);
+    try {
+      await handle.writeFile(JSON.stringify(saved));
+      await handle.sync();
+    } finally { await handle.close(); }
+    signal?.throwIfAborted();
+    await rename(tmp,path);
+    if (process.platform !== "win32") {
+      const parent = await open(directory,"r");
+      try { await parent.sync(); } finally { await parent.close(); }
+    }
+  } finally { await unlink(tmp).catch(()=>undefined); }
+}
+
+function libraryLockPath(directory:string, scope:string, name:string) {
+  const id = createHash("sha256").update(scope).update("\0").update(name).digest("hex");
+  return join(directory,"library-"+id+".lock");
+}
+
+export class LibraryBusy extends ContractError {
+  constructor() {
+    super("PROVIDER_UNREACHABLE","Another operation is updating this library.",{engine:"twelvelabs",phase:"index",reason:"network"});
+  }
+}
+
+async function appendAdoption(directory:string, receipt:CopyReceipt, to:string, at:string) {
+  const parent = dirname(directory);
+  trustedDirectory(parent);
+  const path = join(parent,"library-adoptions.log");
+  const handle = await open(path,constants.O_APPEND|constants.O_CREAT|constants.O_WRONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o600);
+  try {
+    const info = await handle.stat();
+    const entry = await lstat(path);
+    if (!entry.isFile() || !info.isFile() || info.dev!==entry.dev || info.ino!==entry.ino || info.nlink!==1 ||
+        (process.geteuid && (info.uid!==process.geteuid() || (info.mode & 0o777)!==0o600))) throw new Error("Unsafe adoption log.");
+    const line = JSON.stringify({at,receiptId:receipt.receiptId,from:receipt.accountScope,to})+"\n";
+    if ((await handle.write(line)).bytesWritten!==Buffer.byteLength(line)) throw new Error("Incomplete adoption log.");
+    await handle.sync();
+  } finally { await handle.close(); }
+  if (process.platform!=="win32") {
+    const dir=await open(parent,"r");
+    try { await dir.sync(); } finally { await dir.close(); }
+  }
+}
+
+export type AdoptionTarget = {list:true; unchecked:Map<string,"busy"|"network">} | {library:string} | {receiptId:string};
+function eligible(row:CopyReceipt, scope:string, target:AdoptionTarget) {
+  return row.retention==="keep" && row.owned && row.state!=="deleted" && row.assetId && row.accountScope && row.accountScope!==scope &&
+    row.reason!=="multipart-unfinished" && ("library" in target ? row.library===target.library :
+      "receiptId" in target ? row.receiptId===target.receiptId : true);
+}
+
+export async function adoptKeptReceipts(ledger:ReadableReceipts, key:string, target:AdoptionTarget, request:Request,
+  now:()=>string, tell:(message:string)=>Promise<void>) {
+  const scope = accountScope(key);
+  const adopted = new Map<string,CopyReceipt>();
+  const unavailable = () => {
+    if (!("list" in target)) throw new ContractError("PROVIDER_UNREACHABLE","Could not verify a receipt made with another key.",
+      {engine:"twelvelabs",phase:"prepare",reason:"network",sent:false});
+  };
+  try {
+    for (const record of ledger.records) {
+      const previous = record.receipt;
+      if (!eligible(previous,scope,target)) continue;
+      const locks = [];
+      try {
+        for (const owner of [previous.accountScope,scope].sort()) {
+          const lock=lease(libraryLockPath(ledger.path,owner,previous.library!),false);
+          if (!lock) break;
+          locks.push(lock);
+        }
+        if (locks.length!==2) {
+          if ("list" in target) { target.unchecked.set(previous.library!,"busy"); continue; }
+          throw new LibraryBusy();
+        }
+        let fresh:Saved;
+        try {
+          fresh=await readReceiptFile(ledger.path,previous.receiptId+".json",saved);
+        } catch { unavailable(); continue; }
+        Object.assign(record,fresh);
+        const row=fresh.receipt;
+        if (!eligible(row,scope,target)) continue;
+        if (row.accountScope!==previous.accountScope || row.library!==previous.library) {
+          if ("list" in target) target.unchecked.set(previous.library!,"busy");
+          unavailable(); continue;
+        }
+        const result=await proveKeptReceipt(row,request,now());
+        if (result.outcome==="unavailable") {
+          if ("list" in target) target.unchecked.set(row.library!,"network");
+          unavailable(); continue;
+        }
+        if (result.outcome==="foreign") continue;
+        const observed=result.observation;
+        const next={...row,accountScope:scope,checkedAt:observed.checkedAt};
+        if ("sourceState" in row) next.sourceState=observed.sourceState;
+        if ("entryState" in row) next.entryState=observed.entryState;
+        if ("indexExpiresAt" in row) next.indexExpiresAt=observed.indexExpiresAt;
+        try {
+          await appendAdoption(ledger.path,row,scope,observed.checkedAt);
+        } catch { unavailable(); continue; }
+        await writeSavedReceipt(ledger.path,{...fresh,receipt:next});
+        record.receipt=next;
+        adopted.set(next.receiptId,{...observed,accountScope:scope});
+      } finally { for (const lock of locks.reverse()) lock.close(); }
+    }
+  } finally {
+    if (adopted.size) await tell("Adopted "+adopted.size+" library "+(adopted.size===1 ? "receipt." : "receipts."));
+  }
+  return adopted;
+}
+
 export class ScratchReceipts {
   readonly copies:CopyReceipt[] = [];
   readonly accountScope:string;
@@ -122,28 +242,14 @@ export class ScratchReceipts {
   private readonly retryGroups:CopyReceipt[][];
   private readonly unresolved = new Set<string>();
 
-  constructor(ledger:ReadableReceipts, key:string, private readonly runId:string, private readonly now:()=>string) {
+  constructor(private readonly ledger:ReadableReceipts, key:string, private readonly runId:string, private readonly now:()=>string) {
     this.accountScope = accountScope(key);
     this.directory = ledger.path;
     this.pendingKept=ledger.records.map(row=>row.receipt).filter(r=>r.retention==="keep" && r.step==="delete" && r.owned && r.accountScope===this.accountScope && r.state!=="deleted");
     this.retryGroups = this.recoverable(ledger.records);
   }
   async write(receipt:CopyReceipt, active:boolean, signal?:AbortSignal) {
-    const path = join(this.directory,receipt.receiptId+".json");
-    const tmp = join(this.directory,"."+randomUUID());
-    try {
-      const handle = await open(tmp,"wx",0o600);
-      try {
-        await handle.writeFile(JSON.stringify({receipt,localPath:this.paths.get(receipt.receiptId), pid:active ? process.pid : null, host:hostname()}));
-        await handle.sync();
-      } finally { await handle.close(); }
-      signal?.throwIfAborted();
-      await rename(tmp,path);
-      if (process.platform !== "win32") {
-        const parent = await open(this.directory,"r");
-        try { await parent.sync(); } finally { await parent.close(); }
-      }
-    } finally { await unlink(tmp).catch(()=>undefined); }
+    await writeSavedReceipt(this.directory,{receipt,localPath:this.paths.get(receipt.receiptId),pid:active ? process.pid : null,host:hostname()},signal);
   }
   private recoverable(records:Saved[]) {
     const groups = new Map<string,Saved[]>();
@@ -162,16 +268,27 @@ export class ScratchReceipts {
     })).map(group=>group.map(row=>row.receipt));
   }
 
-  async withLibrary<T>(name:string, work:(copies:CopyReceipt[])=>Promise<T>, read=readScratchReceipts) {
-    const id = createHash("sha256").update(this.accountScope).update("\0").update(name).digest("hex");
-    const lock = lease(join(this.directory,"library-"+id+".lock"),false);
-    if (!lock) throw new ContractError("PROVIDER_UNREACHABLE","Another operation is updating this library.",{engine:"twelvelabs",phase:"index",reason:"network"});
+  async knownLibrary(name:string) {
+    if (this.ledger.records.some(({receipt})=>receipt.library===name && receipt.accountScope===this.accountScope)) return true;
+    return lstat(libraryLockPath(this.directory,this.accountScope,name)).then(()=>true,(error:NodeJS.ErrnoException)=>{
+      if (error.code==="ENOENT") return false;
+      throw error;
+    });
+  }
+  async withLibrary<T>(name:string, work:(copies:CopyReceipt[], hasHistory:boolean)=>Promise<T>, read=readScopedListReceipts) {
+    const lock = lease(libraryLockPath(this.directory,this.accountScope,name),false);
+    if (!lock) throw new LibraryBusy();
     try {
-      const scan = await read(this.directory);
+      const scan = await read(this.directory,false,true);
       if (!scan.readable) throw new ContractError("CAPABILITY_MISSING","Private receipts are unreadable.",{engine:"twelvelabs",phase:"prepare",sent:false,reason:"receipts-unreadable"});
+      // A competing key can adopt between the initial proof and this lock.
+      // Re-start the command before treating a newly foreign copy as missing.
+      const priorScopes=new Map(this.ledger.records.map(({receipt})=>[receipt.receiptId,receipt.accountScope]));
+      if (scan.records.some(({receipt})=>eligible(receipt,this.accountScope,{library:name}) &&
+          priorScopes.get(receipt.receiptId)!==receipt.accountScope)) throw new LibraryBusy();
       const rows = scan.records.filter(row=>row.receipt.retention==="keep" && row.receipt.library===name && row.receipt.accountScope===this.accountScope);
       for (const row of rows) if (row.localPath) this.paths.set(row.receipt.receiptId,row.localPath);
-      return await work(rows.map(row=>row.receipt));
+      return await work(rows.map(row=>row.receipt).filter(receipt=>receipt.state!=="deleted"),rows.length>0);
     } finally { lock.close(); }
   }
 

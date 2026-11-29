@@ -34,42 +34,68 @@ export const indexDetails = z.object({
   _id:remoteId,index_name:z.string(),expires_at:z.iso.datetime({offset:true}).nullish(),
   models:z.array(z.object({model_name:z.string(),model_options:z.array(z.string())})),
 });
+// Identity decisions are shared by adoption, reconciliation and deletion. Keep
+// transport failure distinct from a successful read of a different resource.
 export async function inspectResources(row:CopyReceipt, request:LibraryRequest, now:string) {
+  let unavailable = false;
+  let keyRefused = false;
+  let contradicted = false;
+  let verifiedIndex = false;
+  async function read(path:string) {
+    const response = await request(path);
+    if (!response.ok && response.status!==404) unavailable = true;
+    if (response.status===401 || response.status===403) keyRefused = true;
+    return response;
+  }
   row.checkedAt = now;
   row.sourceState = "unknown";
   row.entryState = "unknown";
   if (row.assetId) {
     try {
-      const response = await request("/assets/"+row.assetId);
+      const response = await read("/assets/"+row.assetId);
       if (response.status===404) row.sourceState="absent";
       else if (response.ok) {
         const value = await response.json();
         if (value?._id===row.assetId && value.user_metadata?.operationId===row.operationId) row.sourceState="present";
       }
-    } catch { /* The entry can still be checked when the source is unreachable. */ }
+    } catch { unavailable=true; }
   }
-  if (!row.indexId) return;
-  try {
-    const response = await request("/indexes/"+row.indexId);
-    if (response.status===404) {
-      row.entryState = row.indexExpiresAt && Date.parse(row.indexExpiresAt)<=Date.parse(now) ? "expired" : "absent";
-      return;
-    }
-    if (!response.ok) return;
-    const index = indexDetails.safeParse(await response.json());
-    if (!index.success || index.data._id!==row.indexId || index.data.index_name!==row.library ||
-        !index.data.models.some(m=>m.model_name===row.model)) return;
-    if (index.data.expires_at!==undefined) row.indexExpiresAt=index.data.expires_at;
-    if (!row.indexedAssetId) return true;
-    const entry = await request(entryPath(row));
-    if (entry.status===404) row.entryState="absent";
-    else if (entry.ok) {
-      const value = await entry.json();
-      if (value?._id!==row.indexedAssetId || value.asset_id!==row.assetId) return;
-      row.entryState=indexEntryState(value.status);
-    }
-    return true;
-  } catch { /* An unreadable entry stays unknown regardless of the source observation. */ }
+  if (row.indexId) {
+    try {
+      const response = await read("/indexes/"+row.indexId);
+      if (response.status===404) {
+        row.entryState = row.indexExpiresAt && Date.parse(row.indexExpiresAt)<=Date.parse(now) ? "expired" : "absent";
+      } else if (response.ok) {
+        const index = indexDetails.safeParse(await response.json());
+        verifiedIndex = index.success && index.data._id===row.indexId && index.data.index_name===row.library &&
+          index.data.models.some(m=>m.model_name===row.model);
+        if (!verifiedIndex) contradicted=true;
+        else if (index.success) {
+          if (index.data.expires_at!==undefined) row.indexExpiresAt=index.data.expires_at;
+          if (row.indexedAssetId) {
+            const entry = await read(entryPath(row));
+            if (entry.status===404) row.entryState="absent";
+            else if (entry.ok) {
+              const value = await entry.json();
+              if (value?._id===row.indexedAssetId && value.asset_id===row.assetId) row.entryState=indexEntryState(value.status);
+              else { contradicted=true; verifiedIndex=false; }
+            }
+          }
+        }
+      }
+    } catch { unavailable=true; verifiedIndex=false; }
+  }
+  return {verifiedIndex, unavailable, keyRefused, contradicted};
+}
+
+export async function proveKeptReceipt(receipt:CopyReceipt, request:LibraryRequest, now:string) {
+  const observation = {...receipt};
+  const result = await inspectResources(observation,request,now);
+  if (result.keyRefused) throw new ContractError("KEY_REFUSED","The provider refused this key.",
+    {engine:"twelvelabs",phase:"prepare",reason:"key-refused",sent:false});
+  if (result.unavailable) return {outcome:"unavailable"} as const;
+  if (observation.sourceState!=="present" || result.contradicted) return {outcome:"foreign"} as const;
+  return {outcome:"proven",observation} as const;
 }
 
 async function foreignLink(row:CopyReceipt, request:LibraryRequest, allowOwnEntry:boolean) {

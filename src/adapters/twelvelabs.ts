@@ -28,7 +28,7 @@ const apiResponse = z.object({
 type Phase = "index"|"upload"|"propose"|"grade";
 const codes:Record<EngineReason,FaultCode> = {
   "index-timeout":"PROVIDER_UNREACHABLE",network:"PROVIDER_UNREACHABLE","request-timeout":"PROVIDER_UNREACHABLE",
-  "index-failed":"PROVIDER_REFUSED",
+  "index-failed":"PROVIDER_REFUSED","duplicate-entry":"PROVIDER_REFUSED",
   quota:"PROVIDER_LIMIT","media-limit":"PROVIDER_LIMIT","rate-limit":"RATE_LIMITED","invalid-reply":"PROVIDER_REFUSED",
   "storage-address":"PROVIDER_REFUSED","storage-host-refused":"PROVIDER_REFUSED","key-refused":"KEY_REFUSED","local-media-unavailable":"CAPABILITY_MISSING","receipts-unreadable":"CAPABILITY_MISSING",
 };
@@ -179,6 +179,15 @@ function omitBlankGradeFields(value: unknown, schema: GeminiProviderSchema): voi
   }
 }
 
+export function matchingLibraryReceipt(rows:CopyReceipt[],name:string,source:Pick<CopyReceipt,"recordingSha256"|"sentSha256"|"sentSpan">) {
+  const matches=rows.filter(row=>row.library===name && row.retention==="keep" && row.state!=="deleted" && row.model===MARENGO_MODEL &&
+    row.recordingSha256===source.recordingSha256 && row.sentSha256===source.sentSha256 &&
+    row.sentSpan.every((position,i)=>position===source.sentSpan[i]));
+  if (matches.length>1) throw fault("index","duplicate-entry",
+    "Multiple receipts match this recording: "+matches.map(row=>row.receiptId).join(", ")+". Remove one with library delete <receipt>.");
+  return matches[0];
+}
+
 export class TwelveLabs implements RecordingEngine {
   private asset?:Promise<string>;
   private libraryMultipartKeys?:readonly string[];
@@ -322,11 +331,20 @@ export class TwelveLabs implements RecordingEngine {
     if (!name) throw invalidLibraryReply();
     const r = this.recording;
     const source = this.source();
-    return this.receipts.withLibrary(name,async rows=>{
-      const matches = rows.filter(row=>row.recordingSha256===r.sha && row.sentSha256===r.sentSha &&
-        row.model===MARENGO_MODEL && row.sentSpan.every((position,i)=>position===source.sentSpan[i]));
-      if (matches.length>1) throw invalidLibraryReply();
-      const existing = matches[0];
+    const lookupIndex = async () => {
+      const response = await this.raw("index","/indexes?index_name="+encodeURIComponent(name));
+      const page = await response.json().catch(()=>{throw invalidLibraryReply();});
+      if (!Array.isArray(page?.data) || page.page_info?.total_results!==page.data.length || page.data.length>1) throw invalidLibraryReply();
+      if (!page.data.length) return null;
+      const id=remoteId.safeParse(page.data[0]?._id);
+      if (!id.success) throw invalidLibraryReply();
+      return id.data;
+    };
+    // A refused first read should leave neither an intent nor a new lock file.
+    const firstLookup=await this.receipts.knownLibrary(name) ? undefined : await lookupIndex();
+    return this.receipts.withLibrary(name,async (rows,hasHistory)=>{
+      const existing = matchingLibraryReceipt(rows,name,source);
+      const existingIndex=existing ? undefined : firstLookup!==undefined && !hasHistory ? firstLookup : await lookupIndex();
       const row = existing ?? await this.receipts.keepIntent(source,name,MARENGO_MODEL,recordingIdentity(r.clock,r.sha),r.originalPath ?? r.path);
       const publicRow = existing ? {...row,owned:false} : row;
       if (existing) this.receipts.copies.push(publicRow);
@@ -336,7 +354,7 @@ export class TwelveLabs implements RecordingEngine {
           if (row.reason==="multipart-unfinished" || (row.step==="upload-intent" && row.reason==="creation-unknown"))
             throw invalidLibraryReply();
           let lookupError:unknown;
-          const verifiedIndex = await inspectResources(row,async path=>{
+          const {verifiedIndex} = await inspectResources(row,async path=>{
             try { return await this.raw("index",path,{},undefined,{allowMissing:true}); }
             catch (error) { lookupError ??= error; throw error; }
           },this.now());
@@ -350,11 +368,8 @@ export class TwelveLabs implements RecordingEngine {
           if (row.entryState==="failed") throw indexFailed();
           await this.ready("/assets/"+row.assetId,"index",row.assetId,row.operationId);
         } else {
-          const response = await this.raw("index","/indexes?index_name="+encodeURIComponent(name));
-          const page = await response.json();
-          if (!Array.isArray(page?.data) || page.page_info?.total_results!==page.data.length || page.data.length>1) throw invalidLibraryReply();
-          let id:unknown = page.data[0]?._id;
-          if (!page.data.length) {
+          let id:unknown=existingIndex;
+          if (!id) {
             const create = await this.json("index","/indexes",jsonPost({index_name:name,models:[{model_name:MARENGO_MODEL,model_options:["visual","audio"]}]}));
             id = create._id;
           }

@@ -4,7 +4,7 @@ import { open, rm, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { createScratch } from "../adapters/scratch.js";
 import { entryPath, indexDetails, indexEntryState, invalidLibraryReply, MARENGO_MODEL } from "../adapters/library-resources.js";
-import { accountScope, readScratchReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
+import { adoptKeptReceipts, accountScope, readScopedListReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
 import { LibrarySearch, searchLibrary, type IndexedSearchSource } from "../adapters/twelvelabs-search.js";
 import { checkedTwelveRequest, twelveTransport } from "../adapters/twelvelabs.js";
 import type { CandidatesDocument } from "../domain/candidates.js";
@@ -84,12 +84,18 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
     await execution.progress?.report({kind:"stage",stage:"fetching_context",message:line});
   };
   plan.disclosures=lines;
-  const ledger=await readScratchReceipts(deps.receiptDirectory);
+  const ledger=await readScopedListReceipts(deps.receiptDirectory);
   if (!ledger.readable) {
     plan.reason="receipts-unreadable";
     plan.used=null;
     throw new ContractError("CAPABILITY_MISSING",shootFailureMessage,
       {engine:"twelvelabs",reason:plan.reason,phase:"prepare",sent:false,enginePlan:plan});
+  }
+  const transport=twelveTransport(key);
+  if (ledger.records.some(({receipt})=>receipt.library===options.library && receipt.accountScope!==accountScope(key))) {
+    await disclose("Checking library receipt ownership with Twelve Labs. No recording is sent.");
+    await adoptKeptReceipts(ledger,key,{library:options.library},path=>transport(path,{signal:execution.signal}),deps.now,disclose);
+    execution.signal?.throwIfAborted();
   }
   const scope=accountScope(key);
   const catalog=ledger.records.filter(({receipt:r})=>r.accountScope===scope && r.library===options.library &&
@@ -112,7 +118,6 @@ export async function analyzeShoot(options:ShootOptions,execution:AnalyzeExecuti
   if (!plan.graderToldClaim) await disclose("The proposal claim is withheld from the grader.");
   await disclose("Library entries stay until you delete them or the provider's index expires."+
     (grader==="Gemini" ? " Gemini upload retention: "+plan.retention.gemini+"." : ""));
-  const transport=twelveTransport(key);
   const request=(path:string,init?:RequestInit)=>checkedTwelveRequest(transport,deps.sleep,execution.signal,"propose",path,init);
   const candidatesByFingerprint:Record<string,CandidatesDocument>={};
   const results:Result[]=[];

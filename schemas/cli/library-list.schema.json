@@ -57,6 +57,7 @@
             "owned": {
               "type": "boolean"
             },
+            "checkedInThisRun": {"type":"boolean","description":"Live lists only. False when displaying the last known state."},
             "ownedByKeyInUse": {
               "enum": [true, false, "unknown"],
               "description": "Whether the receipt belongs to the selected key. Unknown when the key or the stored scope is unavailable."
@@ -95,6 +96,7 @@
           }
         }
       },
+      "adopted": {"type":"integer","minimum":0},
       "pendingMultipart": {"type":"integer","minimum":0},
       "lastKnown": {
         "type": "boolean"

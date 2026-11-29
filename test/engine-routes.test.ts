@@ -697,9 +697,9 @@ async function filesBelow(directory:string):Promise<{path:string;body:string}[]>
   }));
   return nested.flat();
 }
-async function libraryFor(f:Awaited<ReturnType<typeof fixture>>) {
+async function libraryFor(f:Awaited<ReturnType<typeof fixture>>, key="synthetic-twelve") {
   const {RecordingLibrary} = await import("../src/services/recording-library.js");
-  return new RecordingLibrary({...f.deps,key:"synthetic-twelve",tell:async(line:string)=>{f.events.push(line)}});
+  return new RecordingLibrary({...f.deps,key,tell:async(line:string)=>{f.events.push(line)}});
 }
 
 it("library list marks rows of another key",async()=>{
@@ -713,12 +713,11 @@ it("library list marks rows of another key",async()=>{
   const foreignId = "00000000-0000-4000-8000-000000000002";
   const legacyId = "00000000-0000-4000-8000-000000000003";
   async function saveRow(id:string,scope?:string) {
-    const receipt = {...saved.receipt,receiptId:id,accountScope:scope};
+    const receipt = {...saved.receipt,receiptId:id,operationId:id,accountScope:scope};
     await writeFile(join(directory,id+".json"),JSON.stringify({...saved,receipt}),{mode:0o600});
   }
   await saveRow(foreignId,receipts.accountScope(otherKey));
   f.account.requests.length = 0;
-  await expect(library.delete(foreignId)).rejects.toMatchObject({code:"NOT_FOUND"});
   await saveRow(legacyId);
 
   const {program} = await import("../src/cli-main.js");
@@ -745,7 +744,7 @@ it("library list marks rows of another key",async()=>{
     expect(first[foreignId]).toBe(false);
     expect(first).toEqual({[own!.receiptId]:true,[foreignId]:false,[legacyId]:"unknown"});
     const plain = (await list("--local")).split("\n");
-    for (const [id,label] of [[own!.receiptId,"belongs to the current key"],[foreignId,"belongs to another key"],[legacyId,"key ownership unknown"]] as const)
+    for (const [id,label] of [[own!.receiptId,"belongs to the current key"],[foreignId,"made with another key; a live list checks whether this account holds it"],[legacyId,"key ownership unknown"]] as const)
       expect(plain.find(line=>line.startsWith(id))).toContain(label);
 
     getSettings.mockReturnValue(select({TWELVELABS_API_KEY:otherKey}));
@@ -762,10 +761,10 @@ it("library list marks rows of another key",async()=>{
 
     getSettings.mockReturnValue(select({TWELVELABS_API_KEY:"synthetic-twelve"}));
     const live = validateCliDocument("library-list",await list("--json"));
-    expect(live.entries).toMatchObject([{receiptId:own!.receiptId,ownedByKeyInUse:true}]);
-    expect(f.account.requests.map(r=>r.method+" "+r.path)).toEqual([
-      "GET /assets/"+own!.assetId,"GET /indexes/"+own!.indexId,"GET /indexes/"+own!.indexId+"/indexed-assets/"+own!.indexedAssetId,
-    ]);
+    expect(live.entries).toHaveLength(2);
+    expect(live.entries).toEqual(expect.arrayContaining([expect.objectContaining({receiptId:own!.receiptId,ownedByKeyInUse:true}),expect.objectContaining({receiptId:foreignId,ownedByKeyInUse:false})]));
+    expect(f.account.requests.filter(r=>r.method!=="GET")).toEqual([]);
+    expect(f.account.requests.filter(r=>r.path==="/assets/"+own!.assetId)).toHaveLength(2);
     const stored = JSON.parse(await readFile(join(directory,own!.receiptId+".json"),"utf8"));
     expect(stored.receipt).not.toHaveProperty("ownedByKeyInUse");
   } finally {vi.restoreAllMocks();}
@@ -1946,4 +1945,227 @@ it("offers usable Gemini retry arguments after a named library search fails",asy
     expect(reply.enginePlan.used.proposer.engine).toBe("gemini");
     expect(f.account.requests).toEqual([]);
   } finally {vi.restoreAllMocks();}
+});
+
+const rotatedKey = "synthetic-rotated";
+async function rotatedLibrary() {
+  const f = await fixture();
+  const original = await libraryFor(f);
+  const [row] = await original.add("rushes",[f.video]);
+  if (!row?.assetId || !row.indexedAssetId) throw new Error("Expected a kept recording");
+  f.account.keys.add(rotatedKey);
+  f.account.requests.length = 0;
+  const library = await libraryFor(f,rotatedKey);
+  const file = join(f.deps.receiptDirectory,row.receiptId+".json");
+  return {...f,library,row,file,bytes:()=>readFile(file),log:join(f.root,"library-adoptions.log")};
+}
+
+it("foreign-source-not-adopted",async()=>{
+  const f = await rotatedLibrary();
+  const before = await f.bytes();
+  f.account.wrongOwner = true;
+  const result = await f.library.delete(f.row.receiptId).catch(error=>error);
+  expect(f.account.requests.filter(r=>r.method==="DELETE").map(r=>r.path)).toEqual([]);
+  expect(result).toMatchObject({code:"NOT_FOUND"});
+  expect(await f.bytes()).toEqual(before);
+  await expect(stat(f.log)).rejects.toMatchObject({code:"ENOENT"});
+});
+
+it("local-data-never-adopts",async()=>{
+  const f = await rotatedLibrary();
+  const before = await f.bytes();
+  f.account.assets.clear();
+  f.account.expireIndexes();
+  expect(await f.library.list(false)).toMatchObject({adopted:0,entries:[{ownedByKeyInUse:false}]});
+  expect(await f.bytes()).toEqual(before);
+  await expect(stat(f.log)).rejects.toMatchObject({code:"ENOENT"});
+});
+
+it.each(["add","analyze","shoot","delete"] as const)("no-second-upload on %s", async command=>{
+  const f = await rotatedLibrary();
+  const before = await f.bytes();
+  f.account.sourceReadStatus = 500;
+  const options = {...f.options,twelvelabsKey:rotatedKey,...searchRun};
+  const run = command==="add" ? f.library.add("rushes",[f.video]) : command==="delete" ? f.library.delete(f.row.receiptId) :
+    command==="analyze" ? f.run(options) : new AnalysisOrchestrator(f.deps).analyzeShoot({...options,video:undefined});
+  const fault = await run.catch(error=>error);
+  expect(f.account.requests.filter(r=>r.method!=="GET").map(r=>r.path)).toEqual([]);
+  expect(fault).toMatchObject({code:"PROVIDER_UNREACHABLE",details:{reason:"network"}});
+  expect(await f.bytes()).toEqual(before);
+  await expect(stat(f.log)).rejects.toMatchObject({code:"ENOENT"});
+});
+
+it("adopts once, preserves the released receipt shape, resumes, searches and deletes",async()=>{
+  const f = await rotatedLibrary();
+  const {accountScope} = await import("../src/adapters/twelvelabs-receipts.js");
+  const {copyReceipt} = await import("./helpers/receipt-v0611.js");
+  const before = JSON.parse((await f.bytes()).toString());
+  delete before.receipt.sourceState;
+  delete before.receipt.indexExpiresAt;
+  await writeFile(f.file,JSON.stringify(before));
+  expect(await f.library.list(true)).toMatchObject({entries:[{ownedByKeyInUse:false}]});
+  expect(f.account.requests).toEqual([]);
+  expect(await f.library.list(false)).toMatchObject({adopted:1,entries:[{ownedByKeyInUse:true,sourceState:"present"}]});
+  const after = JSON.parse((await f.bytes()).toString());
+  expect(Object.keys(after.receipt).sort()).toEqual(Object.keys(before.receipt).sort());
+  expect(copyReceipt.parse(after.receipt)).toMatchObject({...before.receipt,checkedAt:expect.any(String),accountScope:accountScope(rotatedKey)});
+  expect(after.localPath).toBe(before.localPath);
+  const lines=(await readFile(f.log,"utf8")).trimEnd().split("\n").map(line=>JSON.parse(line));
+  expect(lines).toEqual([{at:expect.any(String),receiptId:f.row.receiptId,from:f.row.accountScope,to:accountScope(rotatedKey)}]);
+  if (process.platform!=="win32") expect((await stat(f.log)).mode & 0o777).toBe(0o600);
+  expect(f.events.filter(line=>/adopted/i.test(line))).toHaveLength(1);
+  expect(await f.library.add("rushes",[f.video])).toMatchObject([{receiptId:f.row.receiptId}]);
+  expect(f.account.creates).toHaveLength(1);
+  const shoot=await new AnalysisOrchestrator(f.deps).analyzeShoot({...f.options,...searchRun,twelvelabsKey:rotatedKey,video:undefined});
+  expect(shoot.counts).toMatchObject({unmatchedHits:0,hitRecordings:1});
+  expect(await f.library.delete(f.row.receiptId)).toMatchObject({state:"deleted"});
+  expect(f.account.requests.filter(r=>r.method==="DELETE").map(r=>r.path)).toContain("/assets/"+f.row.assetId);
+});
+
+it("refused-key-no-receipt",async()=>{
+  const f = await fixture();
+  const library = await libraryFor(f,"synthetic-refused");
+  await expect(library.add("rushes",[f.video])).rejects.toMatchObject({code:"KEY_REFUSED"});
+  expect(await readdir(f.deps.receiptDirectory)).toEqual([]);
+  expect(f.account.requests.map(r=>[r.method,r.path])).toEqual([["GET","/indexes"]]);
+});
+
+it.each(["multipart","wrong-entry","pending-delete","log-unavailable"] as const)("foreign receipt with %s",async scenario=>{
+  const f = await rotatedLibrary();
+  const stored = JSON.parse((await f.bytes()).toString());
+  if (scenario==="multipart") stored.receipt.reason="multipart-unfinished";
+  if (scenario==="pending-delete") {
+    stored.receipt.step="delete";
+    stored.receipt.state="pending";
+    f.account.entries.delete(f.row.indexedAssetId!);
+  }
+  if (scenario==="wrong-entry") f.account.entries.get(f.row.indexedAssetId!)!.asset_id="f".repeat(24);
+  if (scenario==="log-unavailable") await mkdir(f.log);
+  await writeFile(f.file,JSON.stringify(stored));
+  const before=await f.bytes();
+  if (scenario==="pending-delete") {
+    expect(await f.library.delete(f.row.receiptId)).toMatchObject({state:"deleted"});
+    expect(f.account.assets.has(f.row.assetId!)).toBe(false);
+  } else {
+    expect(await f.library.list(false)).toMatchObject({adopted:0,entries:[{ownedByKeyInUse:false}]});
+    expect(await f.bytes()).toEqual(before);
+    if (scenario==="multipart") expect(f.account.requests).toEqual([]);
+  }
+});
+
+it("adopts duplicate uploads individually and names both receipts before another upload",async()=>{
+  const f = await rotatedLibrary();
+  const first = await f.bytes();
+  await rm(f.file);
+  const [second] = await (await libraryFor(f)).add("rushes",[f.video]);
+  await writeFile(f.file,first,{mode:0o600});
+  f.account.requests.length=0;
+  const error=await f.library.add("rushes",[f.video]).catch(e=>e);
+  expect(error).toMatchObject({code:"PROVIDER_REFUSED",details:{reason:"duplicate-entry"}});
+  for (const word of [f.row.receiptId,second!.receiptId,"library delete"]) expect(error.message).toContain(word);
+  expect(f.account.requests.every(r=>r.method==="GET")).toBe(true);
+  expect((await readFile(f.log,"utf8")).trimEnd().split("\n")).toHaveLength(2);
+});
+
+it.each(["old","new"] as const)("holds both scopes during adoption and skips a busy %s scope",async owner=>{
+  const f=await rotatedLibrary();
+  const {createHash}=await import("node:crypto");
+  const {accountScope}=await import("../src/adapters/twelvelabs-receipts.js");
+  const {lease}=await import("../src/adapters/job-record.js");
+  const locks=[f.row.accountScope,accountScope(rotatedKey)].map(scope=>{
+    const digest=createHash("sha256").update(scope).update("\0rushes").digest("hex");
+    return join(f.deps.receiptDirectory,"library-"+digest+".lock");
+  });
+  const before=await f.bytes();
+  const held=lease(locks[owner==="old" ? 0 : 1]!,false)!;
+  try {
+    expect(await f.library.list(false)).toMatchObject({adopted:0});
+    await expect(f.library.add("rushes",[f.video])).rejects.toMatchObject({code:"PROVIDER_UNREACHABLE",details:{reason:"network"}});
+    expect(f.account.requests).toEqual([]);
+    expect(await f.bytes()).toEqual(before);
+  } finally { held.close(); }
+  const concurrentClaims:boolean[]=[];
+  f.account.onRequest=()=>{
+    for (const path of locks) {
+      const competing=lease(path,false);
+      concurrentClaims.push(!!competing);
+      competing?.close();
+    }
+  };
+  expect(await f.library.list(false)).toMatchObject({adopted:1});
+  expect(concurrentClaims).toEqual(Array(6).fill(false));
+});
+
+it.each(["source-only","expired-index","wrong-index","refused-key"] as const)("checks a foreign receipt with %s", async scenario=>{
+  const f=await rotatedLibrary();
+  const stored=JSON.parse((await f.bytes()).toString());
+  if (scenario==="source-only") {
+    delete stored.receipt.indexId;
+    delete stored.receipt.indexedAssetId;
+  }
+  if (scenario==="expired-index") f.account.expireIndexes();
+  if (scenario==="wrong-index") f.account.indexes.get(f.row.indexId!)!.index_name="different-library";
+  if (scenario==="refused-key") f.account.keys.delete(rotatedKey);
+  await writeFile(f.file,JSON.stringify(stored));
+  const before=await f.bytes();
+  if (scenario==="refused-key") await expect(f.library.list(false)).rejects.toMatchObject({code:"KEY_REFUSED"});
+  else expect(await f.library.list(false)).toMatchObject({adopted:scenario==="wrong-index" ? 0 : 1});
+  if (scenario==="wrong-index" || scenario==="refused-key") {
+    expect(await f.bytes()).toEqual(before);
+    await expect(stat(f.log)).rejects.toMatchObject({code:"ENOENT"});
+  }
+  if (scenario==="source-only") expect(f.account.requests.map(r=>r.path)).toEqual(["/assets/"+f.row.assetId]);
+});
+
+it("live list keeps a busy library",async()=>{
+  const f=await fixture();
+  const library=await libraryFor(f);
+  const secondFile=join(f.root,"second.mp4");
+  await writeFile(secondFile,"second recording");
+  const busy=await library.add("rushes",[f.video,secondFile]);
+  const [free]=await library.add("selects",[f.video]);
+  const bytes=(id:string)=>readFile(join(f.deps.receiptDirectory,id+".json"));
+  const before=await Promise.all(busy.map(row=>bytes(row.receiptId)));
+  const ids=[...busy,free!].map(row=>row.receiptId).sort();
+  const {createHash}=await import("node:crypto");
+  const {lease}=await import("../src/adapters/job-record.js");
+  const digest=createHash("sha256").update(busy[0]!.accountScope).update("\0rushes").digest("hex");
+  const held=lease(join(f.deps.receiptDirectory,"library-"+digest+".lock"),false)!;
+  try {
+    const cli=await routeCli(f,"ambient");
+    const receipts=await import("../src/adapters/twelvelabs-receipts.js");
+    const scan=receipts.readScopedListReceipts;
+    vi.spyOn(receipts,"readScopedListReceipts").mockImplementation((path,create,all)=>scan(path ?? f.deps.receiptDirectory,create,all));
+    f.events.length=0;
+    const listing=validateCliDocument("library-list",await cli.invoke(["library","list","--json"]));
+    expect(listing.entries.map((row:{receiptId:string})=>row.receiptId).sort()).toEqual(ids);
+    for (const row of busy) expect(listing.entries).toContainEqual(expect.objectContaining({receiptId:row.receiptId,checkedInThisRun:false}));
+    expect(listing.entries).toContainEqual(expect.objectContaining({receiptId:free!.receiptId,checkedInThisRun:true}));
+    expect(f.events.filter(line=>line.includes("was not checked"))).toEqual(["Library rushes was not checked in this run: busy.\n"]);
+    const human=(await cli.invoke(["library","list"])).split("\n");
+    for (const row of busy) expect(human.find(line=>line.startsWith(row.receiptId))).toContain("not checked in this run");
+    expect(await Promise.all(busy.map(row=>bytes(row.receiptId)))).toEqual(before);
+    for (const entry of (await library.list(true)).entries) expect(entry).not.toHaveProperty("checkedInThisRun");
+  } finally { held.close(); vi.restoreAllMocks(); }
+
+  // Let the first busy-library row finish. The failed second read must retain
+  // its own receipt and must not duplicate the successfully inspected row.
+  let reads=0;
+  let failed:typeof busy[number]|undefined;
+  f.account.onRequest=()=>{
+    const path=f.account.requests.at(-1)?.path;
+    const row=busy.find(candidate=>path==="/assets/"+candidate.assetId);
+    f.account.sourceReadStatus=undefined;
+    if (row && ++reads===2) {
+      failed=row;
+      f.account.sourceReadStatus=503;
+    }
+  };
+  f.events.length=0;
+  const partial=await library.list(false);
+  expect(failed).toBeDefined();
+  expect(partial.entries.map(row=>row.receiptId).sort()).toEqual(ids);
+  for (const row of partial.entries) expect(row).toHaveProperty("checkedInThisRun",row.receiptId!==failed!.receiptId);
+  expect(await bytes(failed!.receiptId)).toEqual(before[busy.indexOf(failed!)]);
+  expect(f.events.filter(line=>line.includes("was not checked"))).toEqual(["Library rushes was not checked in this run: network."]);
 });
