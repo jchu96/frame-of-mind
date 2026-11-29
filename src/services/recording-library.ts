@@ -6,7 +6,7 @@ import { DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, libraryLimitHint, libraryP
 import type { CopyReceipt } from "../domain/engine-receipts.js";
 import { inspectResources, removeKept } from "../adapters/library-resources.js";
 import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
-import { adoptKeptReceipts, accountScope, pendingMultipartCount, readLibraryListReceipts, readScopedListReceipts, ScratchReceipts, type AdoptionTarget } from "../adapters/twelvelabs-receipts.js";
+import { adoptKeptReceipts, accountScope, pendingMultipartCount, readLibraryListReceipts, readScopedListReceipts, LibraryBusy, ScratchReceipts, type AdoptionTarget } from "../adapters/twelvelabs-receipts.js";
 import { createRunId, mimeForPath, sha256File } from "../lib/files.js";
 import { withMediaTransfer } from "../lib/media-transfer.js";
 import { withSourceRecording } from "./source-recording.js";
@@ -88,30 +88,48 @@ export class RecordingLibrary {
       const entries = ledger.records.filter(row=>row.receipt.retention==="keep").map(row=>listEntry(row.receipt,scope));
       return {lastKnown:true,pendingMultipart:pendingMultipartCount(ledger.records),retention:libraryPolicy,entries};
     }
-    const {catalog,request,records,ledger,adopted} = await this.account({list:true});
-    const entries = ledger.records.map(r=>r.receipt).filter(r=>r.retention==="keep" && r.state!=="deleted" && r.accountScope!==catalog.accountScope);
-    entries.push(...adopted.values());
-    for (const name of new Set(records.filter(r=>r.state!=="deleted" && !adopted.has(r.receiptId)).map(r=>r.library!))) {
-      await catalog.withLibrary(name,async rows=>{
-        for (const row of rows) {
-          if (adopted.has(row.receiptId)) continue;
-          if (row.reason==="multipart-unfinished") { entries.push(row); continue; }
-          try { await inspectResources(row,request,this.now()); }
-          catch { row.reason="identity-unconfirmed"; }
-          if (row.step!=="delete" && row.state!=="unconfirmed") {
-            row.state = row.entryState==="ready" && row.sourceState==="present" ? "kept" : "pending";
-            if (row.entryState==="failed") row.reason="index-failed";
-            else if (row.reason==="index-failed") row.reason=null;
-          }
-          await catalog.write(row,false);
-          entries.push(row);
-        }
-      },readScopedListReceipts).catch(error=>{
-        if (!(error instanceof ContractError && error.details?.reason==="network")) throw error;
-      });
+    const unchecked = new Map<string,"busy"|"network">();
+    const {catalog,request,records,ledger,adopted} = await this.account({list:true,unchecked});
+    const entries = new Map<string,{receipt:CopyReceipt;checkedInThisRun:boolean}>();
+    for (const {receipt} of ledger.records) {
+      if (receipt.retention==="keep" && receipt.state!=="deleted" && receipt.accountScope!==catalog.accountScope)
+        entries.set(receipt.receiptId,{receipt,checkedInThisRun:false});
     }
+    for (const [id,receipt] of adopted) entries.set(id,{receipt,checkedInThisRun:true});
+    const own = records.filter(row=>row.state!=="deleted" && !adopted.has(row.receiptId));
+    for (const name of new Set(own.map(row=>row.library!))) {
+      try {
+        await catalog.withLibrary(name,async rows=>{
+          const pending=rows.filter(row=>!adopted.has(row.receiptId));
+          for (const receipt of pending) entries.set(receipt.receiptId,{receipt,checkedInThisRun:false});
+          for (const known of pending) {
+            if (known.reason==="multipart-unfinished" || (!known.assetId && !known.indexId)) continue;
+            const row={...known};
+            const inspection=await inspectResources(row,request,this.now());
+            if (inspection.keyRefused) throw new ContractError("KEY_REFUSED","The provider refused this key.",
+              {engine:"twelvelabs",phase:"prepare",reason:"key-refused",sent:false});
+            if (inspection.unavailable) {
+              unchecked.set(name,"network");
+              break;
+            }
+            if (row.step!=="delete" && row.state!=="unconfirmed") {
+              row.state = row.entryState==="ready" && row.sourceState==="present" ? "kept" : "pending";
+              if (row.entryState==="failed") row.reason="index-failed";
+              else if (row.reason==="index-failed") row.reason=null;
+            }
+            await catalog.write(row,false);
+            entries.set(row.receiptId,{receipt:row,checkedInThisRun:true});
+          }
+        },readScopedListReceipts);
+      } catch (error) {
+        if (!(error instanceof LibraryBusy)) throw error;
+        unchecked.set(name,"busy");
+        for (const receipt of own) if (receipt.library===name) entries.set(receipt.receiptId,{receipt,checkedInThisRun:false});
+      }
+    }
+    for (const [name,reason] of unchecked) await this.deps.tell("Library "+name+" was not checked in this run: "+reason+".");
     return {lastKnown:false,adopted:adopted.size,pendingMultipart:pendingMultipartCount(ledger.records,catalog.accountScope),retention:libraryPolicy,
-      entries:entries.map(row=>listEntry(row,catalog.accountScope))};
+      entries:Array.from(entries.values(),({receipt,checkedInThisRun})=>({...listEntry(receipt,catalog.accountScope),checkedInThisRun}))};
   }
   async delete(id:string) {
     const {catalog,request,records} = await this.account({receiptId:id});

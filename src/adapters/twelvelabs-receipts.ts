@@ -141,8 +141,11 @@ function libraryLockPath(directory:string, scope:string, name:string) {
   return join(directory,"library-"+id+".lock");
 }
 
-const busyLibrary = () => new ContractError("PROVIDER_UNREACHABLE","Another operation is updating this library.",
-  {engine:"twelvelabs",phase:"index",reason:"network"});
+export class LibraryBusy extends ContractError {
+  constructor() {
+    super("PROVIDER_UNREACHABLE","Another operation is updating this library.",{engine:"twelvelabs",phase:"index",reason:"network"});
+  }
+}
 
 async function appendAdoption(directory:string, receipt:CopyReceipt, to:string, at:string) {
   const parent = dirname(directory);
@@ -164,7 +167,7 @@ async function appendAdoption(directory:string, receipt:CopyReceipt, to:string, 
   }
 }
 
-export type AdoptionTarget = {list:true} | {library:string} | {receiptId:string};
+export type AdoptionTarget = {list:true; unchecked:Map<string,"busy"|"network">} | {library:string} | {receiptId:string};
 function eligible(row:CopyReceipt, scope:string, target:AdoptionTarget) {
   return row.retention==="keep" && row.owned && row.state!=="deleted" && row.assetId && row.accountScope && row.accountScope!==scope &&
     row.reason!=="multipart-unfinished" && ("library" in target ? row.library===target.library :
@@ -191,8 +194,8 @@ export async function adoptKeptReceipts(ledger:ReadableReceipts, key:string, tar
           locks.push(lock);
         }
         if (locks.length!==2) {
-          if ("list" in target) continue;
-          throw busyLibrary();
+          if ("list" in target) { target.unchecked.set(previous.library!,"busy"); continue; }
+          throw new LibraryBusy();
         }
         let fresh:Saved;
         try {
@@ -201,9 +204,15 @@ export async function adoptKeptReceipts(ledger:ReadableReceipts, key:string, tar
         Object.assign(record,fresh);
         const row=fresh.receipt;
         if (!eligible(row,scope,target)) continue;
-        if (row.accountScope!==previous.accountScope || row.library!==previous.library) { unavailable(); continue; }
+        if (row.accountScope!==previous.accountScope || row.library!==previous.library) {
+          if ("list" in target) target.unchecked.set(previous.library!,"busy");
+          unavailable(); continue;
+        }
         const result=await proveKeptReceipt(row,request,now());
-        if (result.outcome==="unavailable") { unavailable(); continue; }
+        if (result.outcome==="unavailable") {
+          if ("list" in target) target.unchecked.set(row.library!,"network");
+          unavailable(); continue;
+        }
         if (result.outcome==="foreign") continue;
         const observed=result.observation;
         const next={...row,accountScope:scope,checkedAt:observed.checkedAt};
@@ -268,7 +277,7 @@ export class ScratchReceipts {
   }
   async withLibrary<T>(name:string, work:(copies:CopyReceipt[], hasHistory:boolean)=>Promise<T>, read=readScopedListReceipts) {
     const lock = lease(libraryLockPath(this.directory,this.accountScope,name),false);
-    if (!lock) throw busyLibrary();
+    if (!lock) throw new LibraryBusy();
     try {
       const scan = await read(this.directory,false,true);
       if (!scan.readable) throw new ContractError("CAPABILITY_MISSING","Private receipts are unreadable.",{engine:"twelvelabs",phase:"prepare",sent:false,reason:"receipts-unreadable"});
@@ -276,7 +285,7 @@ export class ScratchReceipts {
       // Re-start the command before treating a newly foreign copy as missing.
       const priorScopes=new Map(this.ledger.records.map(({receipt})=>[receipt.receiptId,receipt.accountScope]));
       if (scan.records.some(({receipt})=>eligible(receipt,this.accountScope,{library:name}) &&
-          priorScopes.get(receipt.receiptId)!==receipt.accountScope)) throw busyLibrary();
+          priorScopes.get(receipt.receiptId)!==receipt.accountScope)) throw new LibraryBusy();
       const rows = scan.records.filter(row=>row.receipt.retention==="keep" && row.receipt.library===name && row.receipt.accountScope===this.accountScope);
       for (const row of rows) if (row.localPath) this.paths.set(row.receipt.receiptId,row.localPath);
       return await work(rows.map(row=>row.receipt).filter(receipt=>receipt.state!=="deleted"),rows.length>0);

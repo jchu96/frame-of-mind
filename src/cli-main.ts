@@ -350,7 +350,8 @@ libraryCommands.command("list").option("--local","List last known state without 
       for (const row of listing.entries) {
         const ownership = row.ownedByKeyInUse === "unknown" ? "key ownership unknown"
           : row.ownedByKeyInUse ? "belongs to the current key" : listing.lastKnown ? "made with another key; a live list checks whether this account holds it" : "made with another key";
-        process.stdout.write([row.receiptId,row.library,row.state,row.entryState,row.reason,row.sourceState,row.indexExpiresAt,ownership].filter(Boolean).join(" ")+"\n");
+        process.stdout.write([row.receiptId,row.library,row.state,row.entryState,row.reason,row.sourceState,row.indexExpiresAt,ownership,
+          "checkedInThisRun" in row && row.checkedInThisRun===false && "not checked in this run"].filter(Boolean).join(" ")+"\n");
       }
     }
   });

@@ -2116,3 +2116,56 @@ it.each(["source-only","expired-index","wrong-index","refused-key"] as const)("c
   }
   if (scenario==="source-only") expect(f.account.requests.map(r=>r.path)).toEqual(["/assets/"+f.row.assetId]);
 });
+
+it("live list keeps a busy library",async()=>{
+  const f=await fixture();
+  const library=await libraryFor(f);
+  const secondFile=join(f.root,"second.mp4");
+  await writeFile(secondFile,"second recording");
+  const busy=await library.add("rushes",[f.video,secondFile]);
+  const [free]=await library.add("selects",[f.video]);
+  const bytes=(id:string)=>readFile(join(f.deps.receiptDirectory,id+".json"));
+  const before=await Promise.all(busy.map(row=>bytes(row.receiptId)));
+  const ids=[...busy,free!].map(row=>row.receiptId).sort();
+  const {createHash}=await import("node:crypto");
+  const {lease}=await import("../src/adapters/job-record.js");
+  const digest=createHash("sha256").update(busy[0]!.accountScope).update("\0rushes").digest("hex");
+  const held=lease(join(f.deps.receiptDirectory,"library-"+digest+".lock"),false)!;
+  try {
+    const cli=await routeCli(f,"ambient");
+    const receipts=await import("../src/adapters/twelvelabs-receipts.js");
+    const scan=receipts.readScopedListReceipts;
+    vi.spyOn(receipts,"readScopedListReceipts").mockImplementation((path,create,all)=>scan(path ?? f.deps.receiptDirectory,create,all));
+    f.events.length=0;
+    const listing=validateCliDocument("library-list",await cli.invoke(["library","list","--json"]));
+    expect(listing.entries.map((row:{receiptId:string})=>row.receiptId).sort()).toEqual(ids);
+    for (const row of busy) expect(listing.entries).toContainEqual(expect.objectContaining({receiptId:row.receiptId,checkedInThisRun:false}));
+    expect(listing.entries).toContainEqual(expect.objectContaining({receiptId:free!.receiptId,checkedInThisRun:true}));
+    expect(f.events.filter(line=>line.includes("was not checked"))).toEqual(["Library rushes was not checked in this run: busy.\n"]);
+    const human=(await cli.invoke(["library","list"])).split("\n");
+    for (const row of busy) expect(human.find(line=>line.startsWith(row.receiptId))).toContain("not checked in this run");
+    expect(await Promise.all(busy.map(row=>bytes(row.receiptId)))).toEqual(before);
+    for (const entry of (await library.list(true)).entries) expect(entry).not.toHaveProperty("checkedInThisRun");
+  } finally { held.close(); vi.restoreAllMocks(); }
+
+  // Let the first busy-library row finish. The failed second read must retain
+  // its own receipt and must not duplicate the successfully inspected row.
+  let reads=0;
+  let failed:typeof busy[number]|undefined;
+  f.account.onRequest=()=>{
+    const path=f.account.requests.at(-1)?.path;
+    const row=busy.find(candidate=>path==="/assets/"+candidate.assetId);
+    f.account.sourceReadStatus=undefined;
+    if (row && ++reads===2) {
+      failed=row;
+      f.account.sourceReadStatus=503;
+    }
+  };
+  f.events.length=0;
+  const partial=await library.list(false);
+  expect(failed).toBeDefined();
+  expect(partial.entries.map(row=>row.receiptId).sort()).toEqual(ids);
+  for (const row of partial.entries) expect(row).toHaveProperty("checkedInThisRun",row.receiptId!==failed!.receiptId);
+  expect(await bytes(failed!.receiptId)).toEqual(before[busy.indexOf(failed!)]);
+  expect(f.events.filter(line=>line.includes("was not checked"))).toEqual(["Library rushes was not checked in this run: network."]);
+});

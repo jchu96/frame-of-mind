@@ -6,6 +6,7 @@ Semantic Versioning.
 ## [Unreleased]
 
 - After replacing a key for the same provider account, a live library list, add, search or delete can reclaim kept receipts using provider evidence. Duplicate uploads are reported with their receipt IDs so the operator can choose which to remove. A refused first index lookup leaves no receipt.
+- Live library listing keeps the last known rows when a library is busy or a provider read fails. Each live row reports `checkedInThisRun`, and stderr names each affected library once.
 - Follow-up for scratch cleanup after key rotation. Pending cleanup of a run-retention copy made under an earlier key is not retried with the new key.
 
 ## [0.6.11] - 2026-11-28
