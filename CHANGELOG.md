@@ -7,7 +7,7 @@ Semantic Versioning.
 
 ## [0.6.12] - 2026-11-29
 
-A fix release for named libraries after a key change. **In 0.6.10 and 0.6.11, replacing the Twelve Labs key for the same account made the tool a stranger to everything it kept there:** each kept receipt was tied to the key that made it, so with a new key a search matched none of its hits, `library add` uploaded and indexed the same recording a second time, and `library delete` refused. Nothing was lost at the provider, but the tool could no longer reach it.
+A fix release for named libraries after a key change. **In 0.6.10 and 0.6.11, replacing the Twelve Labs key for the same account made the tool a stranger to everything it kept there:** each kept receipt was tied to the key that made it, so with a new key a search matched none of its hits, `library add` uploaded and indexed the same recording a second time, and `library delete` answered that it did not find the receipt (`NOT_FOUND`). Nothing was lost at the provider, but the tool could no longer reach it.
 
 ### Fixed
 
@@ -25,8 +25,8 @@ A fix release for named libraries after a key change. **In 0.6.10 and 0.6.11, re
 ### What was run live, and what was not
 
 - Run live on this fix, with a new key for the account that made a made-up library: a run that names the library adopted its receipt and graded its hit; `library add` of the same recording resumed the receipt with no second upload; a live list adopted a receipt and reported it; the receipt file gained and lost no field, and 0.6.11 read the directory afterwards; a refused key left no receipt; a library that another run was working on was listed as not checked, with its line on stderr.
-- Also run live for the first time: a whole-shoot search over two recordings, which reported two runs, no unmatched hit and four graded windows.
-- Not seen live: a source that belongs to another account, the `duplicate-entry` refusal, and a library whose receipts are all deleted. These rest on stand-ins in the tests.
+- Also run live for the first time: a whole-shoot search over two recordings, which reported two runs, no unmatched hit and four graded windows. The grader rejected all four.
+- Not seen live: a search hit that the grader accepted, a source that belongs to another account, the `duplicate-entry` refusal, and a library whose receipts are all deleted. These rest on stand-ins in the tests.
 
 ## [0.6.11] - 2026-11-28
 
