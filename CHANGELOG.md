@@ -5,9 +5,26 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.6.13] - 2026-11-29
+
+A fix release for one case in grading. **Through 0.6.12, a grading call to Gemini that got no answer was not tried again, and the failed row did not say what had happened.** On the release candidates of 0.6.11 and 0.6.12, one analysis in five came back `partial` on its first run and complete on a second: each time one candidate failed with `generation_failed`, `attempts: 1` and no cause in any record. The record could not tell a stall at the provider from a fault of the tool.
+
 ### Fixed
 
-- Direct grading now retries once within its five-send limit when the client receives no HTTP status and recognizes a network failure or its own deadline. A final failure of that kind reads `no_reply`. An unrecognized stall reads `other` and gets no retry. Failed grading rows also record how many calls the client received for the failing generation. Stand-ins cover the retry while a live stall remains unobserved.
+- **A grading call that got no answer is sent once more.** "No answer" means the call ended with no HTTP status and the client recognised its own deadline or a network failure (the fixed fault `PROVIDER_UNREACHABLE`). The call is sent again once, after the same pause as a status retry, and stderr says `The grading call got no reply. Sending it again.` This happens once for one generation and counts inside the existing limit of five sends for it. A second failure is final. Because the wait for one call is unchanged, a stall can now cost that wait twice.
+- **What is not sent again.** A refusal (401 or 403), a not-found and any status outside the retry set are not sent again, as before. Any other failure with no HTTP status is not sent again either. This includes a stall the client does not recognise as its deadline or a network failure: it gets no retry and reads `other`.
+- **A failed row says what it was.** A `generation_failed` row in `analysis-outcome.json` gains two optional fields. `provider` holds the cause in the tool's own fixed words: `class` (`no_reply`, `refused`, `not_found`, `rate_limited` or `other`), `status` when there was an HTTP status, and `fault` when there is a fixed fault code. It never holds the provider's message. `sends`, 1 to 5, is how many times the failing generation was sent. The class `no_reply` exists only on this row; the run-failure manifest's list of classes is unchanged.
+- **`attempts` keeps its meaning.** It still counts generations (1, or 2 after a schema repair), not sends, and its values are unchanged. A reader that refuses unknown fields on a failure row must allow `provider` and `sends`. Rows written by 0.6.12 still parse.
+- **A schema for the outcome.** The repository now carries a JSON Schema for both versions of `analysis-outcome.json`, at `schemas/cli/analysis-outcome.schema.json`.
+
+### Not covered
+
+- Calls to the second engine, the index and transcription calls to Gemini, and a job on the queued transport (which has its own retry) are unchanged.
+
+### What was run live, and what was not
+
+- Run live on this fix by the release owner: the four-clip check of released behaviour on a build of the merged change. Its output was unchanged: none of 48 printed seconds was off, the sound-only clip was right, and the snap bench was identical.
+- Not seen live: the retry itself. A stall cannot be provoked at the provider, so the retry, the `no_reply` row and the `other` row for an unrecognised failure rest on stand-ins in the tests until a real stall meets them.
 
 ## [0.6.12] - 2026-11-29
 
