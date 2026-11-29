@@ -135,7 +135,7 @@ export class TwelveLabsAccount {
         if (links === "indexed-assets") return page([...this.entries.values()].filter(e=>e.asset_id===id).map(e=>({_id:e._id,index:{_id:e.index_id,name:this.indexes.get(e.index_id)?.index_name}})));
         return page(links === "entities" && this.entityLinked ? [{_id:"foreign-entity"}] : []);
       }
-      if (method === "GET") return Response.json({_id:id,user_metadata:{operationId:this.wrongOwner && request.headers.get("x-api-key")!=="synthetic-rotated" ? "unrelated" : this.assetOperations.get(id)},status:this.queued ? "processing" : "ready"});
+      if (method === "GET") return Response.json({_id:id,user_metadata:{operationId:this.wrongOwner ? "unrelated" : this.assetOperations.get(id)},status:this.queued ? "processing" : "ready"});
       if (method === "DELETE") {
         if (this.denyDeletion) return Response.json({}, {status:403});
         if ((this.linked || [...this.entries.values()].some(entry=>entry.asset_id===id)) && new URL(request.url).searchParams.get("force") !== "true")
