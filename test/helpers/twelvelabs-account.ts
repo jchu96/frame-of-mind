@@ -1,6 +1,8 @@
 // In-memory account. Ownership is a client receipt property. This service will
 // delete another run's asset in the same account and will accept another POST.
 export class TwelveLabsAccount {
+  readonly keys = new Set(["synthetic-twelve"]);
+  sourceReadStatus?: number;
   readonly assets = new Set(["ffffffffffffffffffffffff"]);
   readonly assetOperations = new Map<string,string|undefined>();
   readonly tasks = new Map<string, Record<string, unknown>>();
@@ -61,7 +63,7 @@ export class TwelveLabsAccount {
     const operation = typeof metadata === "string" ? JSON.parse(metadata).operationId : request.headers.get("Idempotency-Key") ?? undefined;
     this.requests.push({method,path,url:request.url,body,operation});
     this.onRequest();
-    if (request.headers.get("x-api-key") !== "synthetic-twelve") return Response.json({}, {status:401});
+    if (!this.keys.has(request.headers.get("x-api-key") ?? "")) return Response.json({}, {status:401});
     if (method === "POST" && path === "/assets") {
       if (form?.get("method") !== "direct" || !(form.get("file") instanceof Blob)) return Response.json({}, {status:400});
       const id = (this.creates.length + 1).toString(16).padStart(24,"0");
@@ -125,6 +127,7 @@ export class TwelveLabsAccount {
     }
     const [,resource,id,links] = path.split("/");
     if (resource === "assets" && id) {
+      if (method==="GET" && !links && this.sourceReadStatus) return Response.json({}, {status:this.sourceReadStatus});
       if (!this.assets.has(id)) return Response.json({}, {status:404});
       if (method === "GET" && links) {
         if (this.unreadableLinks) return Response.json({}, {status:403});
