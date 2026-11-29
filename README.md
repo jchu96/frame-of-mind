@@ -62,7 +62,7 @@ On `analyze`, naming a library selects Twelve Labs for that run, even with a gen
 
 Omit the recording to search the whole shoot. Read the candidates by recording fingerprint and follow each measured run by its run ID. Missing or changed files keep their indexed claims with an unmeasured reason.
 
-What the run adds stays until you delete it or the provider's index expires. Live listing checks the index entry and source asset separately. Local listing shows all last known rows and whether each belongs to the current key. Without an available key or a stored account scope, ownership is unknown. A timed-out run can resume with the same recording, selection and library. If indexing failed, the list shows `failed` and `index-failed`. Delete that receipt before adding the recording again, or analyse the file on its own. [Engine contract](docs/ENGINE_CONTRACT.md)
+What the run adds stays until you delete it or the provider's index expires. After a key rotation, a live list reports how many receipts the provider proved belong to the same account in `adopted`. It checks the index entry and source asset separately. Local listing shows all last known rows and whether each belongs to the current key. Without an available key or a stored account scope, ownership is unknown. A timed-out run can resume with the same recording, selection and library. If indexing failed, the list shows `failed` and `index-failed`. Delete that receipt before adding the recording again, or analyse the file on its own. [Engine contract](docs/ENGINE_CONTRACT.md)
 
 ## Start a CLI job
 

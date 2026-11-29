@@ -43,6 +43,10 @@ export function writeFailure(caught: unknown, write = stdoutLine) {
   if (code==="PROVIDER_REFUSED" && details?.reason==="index-failed") {
     document.error.message=error instanceof ContractError && error.message===allEntriesFailedMessage ? allEntriesFailedMessage : indexFailedMessage;
   }
+  if (error instanceof ContractError && code==="PROVIDER_REFUSED" && details?.reason==="duplicate-entry" &&
+      /^Multiple receipts match this recording: [a-f0-9-]{36}(, [a-f0-9-]{36})+\. Remove one with library delete <receipt>\.$/i.test(error.message)) {
+    document.error.message=error.message;
+  }
   if (error instanceof MissingJobArgumentError || error instanceof FrameGridError) document.error.message = error.message;
   if (error instanceof ContractError && error.code === "PROVIDER_LIMIT" && error.details?.engine === "twelvelabs" && error.details.reason === "media-limit") {
     if ([libraryLimitHint,directUploadHint,soundOnlyHint,pictureLimitHint,durationLimitHint].includes(error.message)) document.error.message = error.message;

@@ -1,6 +1,6 @@
 import { analyzeShoot, type ShootOptions, type ShootSource } from "./shoot-search.js";
-import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
-import { knownIndexExpiries, readScratchReceipts, ScratchReceipts, type ReadableReceipts } from "../adapters/twelvelabs-receipts.js";
+import { matchingLibraryReceipt, TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
+import { accountScope, adoptKeptReceipts, readScopedListReceipts, knownIndexExpiries, readScratchReceipts, ScratchReceipts, type ReadableReceipts } from "../adapters/twelvelabs-receipts.js";
 import type { EngineCall } from "../domain/engine-receipts.js";
 import { defaultDualRoute, engineReason, fallbackPlan, geminiRetry, PEGASUS_MODEL, multipartDisclosure, checkDirectUpload, checkGeminiUploadSize, checkReceiptAccess, checkRoles, disclosure, enginePlan, fallbackMessage, usesTwelveLabs, type EngineItems, type RouteDecision, routeNotice } from "../domain/engine-plan.js";
 import { mediaRequestStarted, preparationDetails, uploadMedia, withMediaTransfer } from "../lib/media-transfer.js";
@@ -451,8 +451,9 @@ export class AnalysisOrchestrator {
       ...(options.from ? ["--from", options.from] : []), ...(options.to ? ["--to",options.to] : []),
       ...(options.candidatesFile ? ["--candidates",options.candidatesFile] : [])];
     const tellRoute = (message: string) => report(progress, {kind:"stage",stage:"fetching_context",message});
+    const readLedger = options.library ? readScopedListReceipts : readScratchReceipts;
     const ledger = options.twelvelabsKey || execution.readCleanupKey
-      ? await readScratchReceipts(this.dependencies.receiptDirectory,usesTwelveLabs(plan)) : undefined;
+      ? await readLedger(this.dependencies.receiptDirectory,usesTwelveLabs(plan)) : undefined;
     if (!execution.routeDisclosed) for (const line of disclosure(plan,options.recipe.twelveLabsSegments,knownIndexExpiries(ledger,options.library,options.twelvelabsKey),!!options.tighten)) await tellRoute(line);
     if (ledger && !ledger.readable) {
       if (shoot) throw new ContractError("CAPABILITY_MISSING","Private receipts unavailable.",{reason:"receipts-unreadable"});
@@ -463,6 +464,12 @@ export class AnalysisOrchestrator {
     const notice = options.routeDecision && routeNotice(options.routeDecision);
     if (notice && !execution.routeDisclosed) await tellRoute(notice);
     if (plan.reason && plan.reason !== options.routeDecision?.reason) await tellRoute(fallbackMessage(plan.reason));
+    if (!shoot && options.library && options.twelvelabsKey && usesTwelveLabs(plan) && ledger?.readable) {
+      const request=twelveTransport(options.twelvelabsKey);
+      await adoptKeptReceipts(ledger,options.twelvelabsKey,{library:options.library},
+        path=>request(path,{signal:execution.signal}),this.now,tellRoute);
+      execution.signal?.throwIfAborted();
+    }
     const settings = options.snapSettings && snapSettings(options.snapSettings.gapMs, options.snapSettings.windowMs);
     const requestedLanguage = resolveTranscriptLanguage(options.transcriptLanguage, options.derivedTranscript);
     const ranged = isRanged(options);
@@ -582,6 +589,11 @@ export class AnalysisOrchestrator {
       const fileRows = options.candidatesFile === undefined ? undefined :
         readCandidates(await loadCandidatesFile(options.candidatesFile), recording, "file", sourceClock.observedEnd);
       const uploadedCutSha256 = ranged ? await sha256File(localVideo) : undefined;
+      if (!shoot && options.library && options.twelvelabsKey && ledger?.readable && usesTwelveLabs(plan)) {
+        const scope=accountScope(options.twelvelabsKey);
+        matchingLibraryReceipt(ledger.records.map(row=>row.receipt).filter(row=>row.accountScope===scope),options.library,
+          {recordingSha256,sentSha256:uploadedCutSha256 ?? recordingSha256,sentSpan:[String(sourceClock.from),String(sourceClock.observedEnd ?? sourceClock.to)]});
+      }
       const recordingSizeBytes = (await stat(localVideo)).size;
       const duration = ranged || soundOnly ? sourceClock.elapsed(sourceClock.to - sourceClock.from)
         : await this.probeDuration(localVideo, {signal:execution.signal});
@@ -720,7 +732,7 @@ export class AnalysisOrchestrator {
           await twelve.prepareLargeUpload([options.twelvelabsKey!,options.apiKey]);
         } catch (error) {
           const reason = error instanceof ContractError && engineReason.safeParse(error.details?.reason).data;
-          if (!reason || execution.signal?.aborted) throw error;
+          if (!reason || reason==="duplicate-entry" || execution.signal?.aborted) throw error;
           if (!defaultDualRoute(plan))
             throw new ContractError(error.code,error.message,{...error.details,retryWith:geminiRetry(retryArgv,!!fileRows)});
           fallbackPlan(plan,reason);
@@ -1127,7 +1139,7 @@ export class AnalysisOrchestrator {
             return await measured("proposer",window,proposeOnce);
           } catch (error) {
             const reason = error instanceof ContractError && engineReason.safeParse(error.details?.reason).data;
-            if (!reason || execution.signal?.aborted) throw error;
+            if (!reason || reason==="duplicate-entry" || execution.signal?.aborted) throw error;
             if (!defaultDualRoute(plan)) throw new ContractError(error.code,error.message,{...error.details,retryWith:geminiRetry(retryArgv,false)});
             fallbackPlan(plan,reason);
             await tellRoute(fallbackMessage(reason));
@@ -1380,7 +1392,7 @@ export class AnalysisOrchestrator {
             if (engine === "twelvelabs" && error instanceof ContractError) {
               const reason = engineReason.safeParse(error.details?.reason);
               if (reason.success) {
-                if (reason.data==="index-failed") throw error;
+                if (reason.data==="index-failed" || reason.data==="duplicate-entry") throw error;
                 if (reason.data !== "invalid-reply" && reason.data !== "media-limit") stopped = reason.data;
                 await reportWarning(progress,{kind:"warning",stage:"interrogating",message:"Twelve Labs grading: "+reason.data+"."});
                 return {kind:"provider",reason:reason.data,attempts:1};

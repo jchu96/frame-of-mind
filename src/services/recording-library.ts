@@ -6,7 +6,7 @@ import { DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, libraryLimitHint, libraryP
 import type { CopyReceipt } from "../domain/engine-receipts.js";
 import { inspectResources, removeKept } from "../adapters/library-resources.js";
 import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
-import { accountScope, pendingMultipartCount, readLibraryListReceipts, readScopedListReceipts, readScratchReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
+import { adoptKeptReceipts, accountScope, pendingMultipartCount, readLibraryListReceipts, readScopedListReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
 import { createRunId, mimeForPath, sha256File } from "../lib/files.js";
 import { withMediaTransfer } from "../lib/media-transfer.js";
 import { withSourceRecording } from "./source-recording.js";
@@ -27,17 +27,19 @@ function listEntry<T extends {accountScope?:string}>(receipt:T, scope:string|und
 export class RecordingLibrary {
   constructor(private readonly deps:Dependencies) {}
   private get now() { return this.deps.now ?? (()=>new Date().toISOString()); }
-  private async account(create=false, read=readScratchReceipts) {
+  private async account(target:Parameters<typeof adoptKeptReceipts>[2], create=false) {
     if (!this.deps.key) throw new ContractError("KEY_MISSING","Set the Twelve Labs key.",{engine:"twelvelabs"});
-    const ledger = await read(this.deps.receiptDirectory,create,true);
+    const ledger = await readScopedListReceipts(this.deps.receiptDirectory,create,"receiptId" in target);
     if (!ledger.readable) throw unreadable();
+    const request=twelveTransport(this.deps.key);
+    const adopted=await adoptKeptReceipts(ledger,this.deps.key,target,request,this.now,this.deps.tell);
     const catalog = new ScratchReceipts(ledger,this.deps.key,(this.deps.createRunId ?? createRunId)(),this.now);
     const records = ledger.records.map(r=>r.receipt).filter(r=>r.retention==="keep" && r.accountScope===catalog.accountScope);
-    return {catalog,request:twelveTransport(this.deps.key),records,ledger};
+    return {catalog,request,records,ledger,adopted};
   }
   add(name:string,files:string[],forbidMultipart=false) {
     return withMediaTransfer(async()=>{
-      const {request,catalog,records} = await this.account(true);
+      const {request,catalog,records} = await this.account({library:name},true);
       const expiries = [...new Set(records.flatMap(r=>r.library===name && r.state!=="deleted" && r.indexExpiresAt ? [r.indexExpiresAt] : []))].sort();
       await this.deps.tell("With --library "+name+", what this run adds "+libraryPolicy+(expiries.length ? " ("+expiries.join(", ")+")" : "")+
         ". Twelve Labs receives the recording, checks the index and polls the queue. Gemini receives nothing.");
@@ -86,11 +88,13 @@ export class RecordingLibrary {
       const entries = ledger.records.filter(row=>row.receipt.retention==="keep").map(row=>listEntry(row.receipt,scope));
       return {lastKnown:true,pendingMultipart:pendingMultipartCount(ledger.records),retention:libraryPolicy,entries};
     }
-    const {catalog,request,records,ledger} = await this.account(false,readScopedListReceipts);
-    const entries:CopyReceipt[]=[];
-    for (const name of new Set(records.filter(r=>r.state!=="deleted").map(r=>r.library!))) {
+    const {catalog,request,records,ledger,adopted} = await this.account({list:true});
+    const entries = ledger.records.map(r=>r.receipt).filter(r=>r.retention==="keep" && r.state!=="deleted" && r.accountScope!==catalog.accountScope);
+    entries.push(...adopted.values());
+    for (const name of new Set(records.filter(r=>r.state!=="deleted" && !adopted.has(r.receiptId)).map(r=>r.library!))) {
       await catalog.withLibrary(name,async rows=>{
         for (const row of rows) {
+          if (adopted.has(row.receiptId)) continue;
           if (row.reason==="multipart-unfinished") { entries.push(row); continue; }
           try { await inspectResources(row,request,this.now()); }
           catch { row.reason="identity-unconfirmed"; }
@@ -102,13 +106,15 @@ export class RecordingLibrary {
           await catalog.write(row,false);
           entries.push(row);
         }
-      },readScopedListReceipts);
+      },readScopedListReceipts).catch(error=>{
+        if (!(error instanceof ContractError && error.details?.reason==="network")) throw error;
+      });
     }
-    return {lastKnown:false,pendingMultipart:pendingMultipartCount(ledger.records,catalog.accountScope),retention:libraryPolicy,
+    return {lastKnown:false,adopted:adopted.size,pendingMultipart:pendingMultipartCount(ledger.records,catalog.accountScope),retention:libraryPolicy,
       entries:entries.map(row=>listEntry(row,catalog.accountScope))};
   }
   async delete(id:string) {
-    const {catalog,request,records} = await this.account();
+    const {catalog,request,records} = await this.account({receiptId:id});
     const record=records.find(r=>r.receiptId===id);
     if (!record) throw new ContractError("NOT_FOUND","Unknown library receipt in this account.");
     if (record.state==="deleted") return record;

@@ -95,6 +95,7 @@
           }
         }
       },
+      "adopted": {"type":"integer","minimum":0},
       "pendingMultipart": {"type":"integer","minimum":0},
       "lastKnown": {
         "type": "boolean"
