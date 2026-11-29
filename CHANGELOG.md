@@ -5,9 +5,21 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.6.11] - 2026-11-28
+
+A fix release for search. **In 0.6.10 a library search did not work:** `analyze --library NAME --query TEXT` found its hits and graded them, and then the run failed at the end, while writing the result, with no analysis written. A whole-shoot search reported each such recording as failed. Nothing else in 0.6.10 is affected: a run without a library and a search phrase never places a hit.
+
 ### Fixed
 
-- Library search now writes the analysis when a grader places a hit inside a wider set of stills. The item keeps the stills inside its exact span. Evidence outside that span fails the row with `invalid-reply`, and grading continues. Whole-shoot results include the reason when a recording fails.
+- A library search now writes its analysis. The fault was in what happens after the grader places a hit: stills taken across the whole hit were listed on the item although the placed span was narrower, and the result's own rule (evidence and images lie inside the item's exact span) then refused the whole run. Now an item lists only the stills inside its span; the stills the grader was shown stay on that grading call's record (`sentStillTimes`). When no still lies inside the span the item's still lists are empty, and no image or screen quotation is written for it.
+- One row no longer fails a run. If the grader gives an evidence time outside the span it placed itself, that row fails with the reason `invalid-reply` and is counted with the failed rows; the tool does not widen the span or move the time, and the run completes with the rest.
+- A whole-shoot result for a recording whose run failed now carries the reason, so a reader need not open the failure manifest.
+
+### What was run live, and what was not
+
+- Run live on this fix, on a made-up film in a library at the provider: the search, the grading, a complete run on one recording (three times), and a whole-shoot search that reports one run.
+- Not seen live: a placed hit that the grader accepted. In every live run the grader rejected the hit. An accepted hit with a placement narrower than the hit is covered by a stand-in in the tests, on one recording.
+- As in 0.6.10, the provider's indexing can take hours and can fail; the consumer's whole-job run has not been done on this version.
 
 ## [0.6.10] - 2026-11-28
 
