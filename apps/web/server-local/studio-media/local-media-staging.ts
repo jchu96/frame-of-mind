@@ -385,18 +385,13 @@ export class LocalMediaStagingAdapter implements MediaStagingAdapter {
         path,
         constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
       );
-      const opened = await handle.stat();
-      if (!opened.isFile() || !sameFile(receiptStat, opened)) {
-        throw new MediaStagingError(
-          "unsafe_staging_file",
-          "Media receipt identity changed while it was opened.",
-        );
-      }
+      assertRegularFile(await handle.stat());
       return storedMediaSessionSchema.parse(migrateEphemeralExpiry(
         JSON.parse(await handle.readFile("utf8")),
         this.#uploadTtlSeconds,
       ));
     } catch (error) {
+      if (!handle && errorCode(error) === "enoent") return undefined;
       if (error instanceof MediaStagingError) throw error;
       throw new MediaStagingError(
         "corrupt_media_receipt",

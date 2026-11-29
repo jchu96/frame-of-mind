@@ -190,6 +190,56 @@ describe("local media staging adapter", () => {
     }), "idempotency_conflict");
   });
 
+  test("media-receipt-read-during-rewrite", async () => {
+    const staging = adapter();
+    const fixture = mp4Fixture(8 * 64);
+    const session = await create(staging, { expectedBytes: fixture.byteLength });
+    const other = { idempotencyKey: "media-create-0002" };
+    const otherSession = await create(staging, other);
+
+    // Each eight-byte part replaces the receipt through the staging writer.
+    const writing = writeFixture(staging, session.id, fixture);
+    try {
+      for (let read = 0; read < 128; read++) {
+        const [replayed, current] = await Promise.all([
+          create(staging, other),
+          staging.get(session.id),
+        ]);
+        expect(replayed.id).toBe(otherSession.id);
+        expect(current?.id).toBe(session.id);
+      }
+    } finally {
+      await writing;
+    }
+  });
+
+  test("reads a session or returns not found during receipt removal", async () => {
+    const staging = adapter();
+    const session = await create(staging);
+    const removing = (async () => {
+      await staging.delete(session.id);
+      // Ordinary deletion keeps a tombstone. Remove its directory as well.
+      await rm(join(root, "sessions", session.id), { recursive: true });
+    })();
+    try {
+      for (let read = 0; read < 32; read++) {
+        const current = await staging.get(session.id);
+        if (current !== undefined) expect(current.id).toBe(session.id);
+      }
+    } finally {
+      await removing;
+    }
+    expect(await staging.get(session.id)).toBeUndefined();
+    await expectMediaError(staging.delete(session.id), "media_not_found");
+  });
+
+  test("reports invalid JSON in a present media receipt", async () => {
+    const staging = adapter();
+    const session = await create(staging);
+    await writeFile(join(root, "sessions", session.id, "session.json"), "{");
+    await expectMediaError(staging.get(session.id), "corrupt_media_receipt");
+  });
+
   test("migrates an existing ephemeral receipt to a server-owned expiry", async () => {
     const staging = adapter();
     const session = await create(staging);

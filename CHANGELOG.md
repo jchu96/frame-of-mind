@@ -5,6 +5,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Adding or deleting a recording in local Studio no longer returns HTTP 500 when a job updates its media receipt at the same time.
+
 ## [0.6.13] - 2026-11-29
 
 A fix release for one case in grading. **Through 0.6.12, a grading call to Gemini that got no answer was not tried again, and the failed row did not say what had happened.** On the release candidates of 0.6.11 and 0.6.12, one analysis in five came back `partial` on its first run and complete on a second: each time one candidate failed with `generation_failed`, `attempts: 1` and no cause in any record. The record could not tell a stall at the provider from a fault of the tool.
