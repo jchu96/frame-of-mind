@@ -6,7 +6,7 @@ import { DIRECT_UPLOAD_BYTES, MULTIPART_UPLOAD_BYTES, libraryLimitHint, libraryP
 import type { CopyReceipt } from "../domain/engine-receipts.js";
 import { inspectResources, removeKept } from "../adapters/library-resources.js";
 import { TwelveLabs, twelveTransport } from "../adapters/twelvelabs.js";
-import { adoptKeptReceipts, accountScope, pendingMultipartCount, readLibraryListReceipts, readScopedListReceipts, ScratchReceipts } from "../adapters/twelvelabs-receipts.js";
+import { adoptKeptReceipts, accountScope, pendingMultipartCount, readLibraryListReceipts, readScopedListReceipts, ScratchReceipts, type AdoptionTarget } from "../adapters/twelvelabs-receipts.js";
 import { createRunId, mimeForPath, sha256File } from "../lib/files.js";
 import { withMediaTransfer } from "../lib/media-transfer.js";
 import { withSourceRecording } from "./source-recording.js";
@@ -19,15 +19,15 @@ type Dependencies = {
 const unreadable = () => new ContractError("CAPABILITY_MISSING","Private library receipts are unreadable.",
   {engine:"twelvelabs",reason:"receipts-unreadable",phase:"prepare",sent:false});
 
-function listEntry<T extends {accountScope?:string}>(receipt:T, scope:string|undefined) {
+function listEntry<T extends Pick<Partial<CopyReceipt>,"accountScope"|"sourceState"|"entryState">>(receipt:T, scope:string|undefined) {
   const ownedByKeyInUse = receipt.accountScope && scope ? receipt.accountScope === scope : "unknown" as const;
-  return {...receipt,ownedByKeyInUse};
+  return {...receipt,entryState:receipt.entryState ?? "unknown",sourceState:receipt.sourceState ?? "unknown",ownedByKeyInUse};
 }
 
 export class RecordingLibrary {
   constructor(private readonly deps:Dependencies) {}
   private get now() { return this.deps.now ?? (()=>new Date().toISOString()); }
-  private async account(target:Parameters<typeof adoptKeptReceipts>[2], create=false) {
+  private async account(target:AdoptionTarget, create=false) {
     if (!this.deps.key) throw new ContractError("KEY_MISSING","Set the Twelve Labs key.",{engine:"twelvelabs"});
     const ledger = await readScopedListReceipts(this.deps.receiptDirectory,create,"receiptId" in target);
     if (!ledger.readable) throw unreadable();

@@ -2066,3 +2066,53 @@ it("adopts duplicate uploads individually and names both receipts before another
   expect(f.account.requests.every(r=>r.method==="GET")).toBe(true);
   expect((await readFile(f.log,"utf8")).trimEnd().split("\n")).toHaveLength(2);
 });
+
+it.each(["old","new"] as const)("holds both scopes during adoption and skips a busy %s scope",async owner=>{
+  const f=await rotatedLibrary();
+  const {createHash}=await import("node:crypto");
+  const {accountScope}=await import("../src/adapters/twelvelabs-receipts.js");
+  const {lease}=await import("../src/adapters/job-record.js");
+  const locks=[f.row.accountScope,accountScope(rotatedKey)].map(scope=>{
+    const digest=createHash("sha256").update(scope).update("\0rushes").digest("hex");
+    return join(f.deps.receiptDirectory,"library-"+digest+".lock");
+  });
+  const before=await f.bytes();
+  const held=lease(locks[owner==="old" ? 0 : 1]!,false)!;
+  try {
+    expect(await f.library.list(false)).toMatchObject({adopted:0});
+    await expect(f.library.add("rushes",[f.video])).rejects.toMatchObject({code:"PROVIDER_UNREACHABLE",details:{reason:"network"}});
+    expect(f.account.requests).toEqual([]);
+    expect(await f.bytes()).toEqual(before);
+  } finally { held.close(); }
+  const concurrentClaims:boolean[]=[];
+  f.account.onRequest=()=>{
+    for (const path of locks) {
+      const competing=lease(path,false);
+      concurrentClaims.push(!!competing);
+      competing?.close();
+    }
+  };
+  expect(await f.library.list(false)).toMatchObject({adopted:1});
+  expect(concurrentClaims).toEqual(Array(6).fill(false));
+});
+
+it.each(["source-only","expired-index","wrong-index","refused-key"] as const)("checks a foreign receipt with %s", async scenario=>{
+  const f=await rotatedLibrary();
+  const stored=JSON.parse((await f.bytes()).toString());
+  if (scenario==="source-only") {
+    delete stored.receipt.indexId;
+    delete stored.receipt.indexedAssetId;
+  }
+  if (scenario==="expired-index") f.account.expireIndexes();
+  if (scenario==="wrong-index") f.account.indexes.get(f.row.indexId!)!.index_name="different-library";
+  if (scenario==="refused-key") f.account.keys.delete(rotatedKey);
+  await writeFile(f.file,JSON.stringify(stored));
+  const before=await f.bytes();
+  if (scenario==="refused-key") await expect(f.library.list(false)).rejects.toMatchObject({code:"KEY_REFUSED"});
+  else expect(await f.library.list(false)).toMatchObject({adopted:scenario==="wrong-index" ? 0 : 1});
+  if (scenario==="wrong-index" || scenario==="refused-key") {
+    expect(await f.bytes()).toEqual(before);
+    await expect(stat(f.log)).rejects.toMatchObject({code:"ENOENT"});
+  }
+  if (scenario==="source-only") expect(f.account.requests.map(r=>r.path)).toEqual(["/assets/"+f.row.assetId]);
+});

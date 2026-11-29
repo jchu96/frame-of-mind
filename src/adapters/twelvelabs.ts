@@ -341,10 +341,10 @@ export class TwelveLabs implements RecordingEngine {
       return id.data;
     };
     // A refused first read should leave neither an intent nor a new lock file.
-    const firstLookup=await this.receipts.hasLibraryLockFile(name) ? undefined : await lookupIndex();
-    return this.receipts.withLibrary(name,async rows=>{
+    const firstLookup=await this.receipts.knownLibrary(name) ? undefined : await lookupIndex();
+    return this.receipts.withLibrary(name,async (rows,hasHistory)=>{
       const existing = matchingLibraryReceipt(rows,name,source);
-      const existingIndex=existing ? undefined : firstLookup!==undefined && !rows.length ? firstLookup : await lookupIndex();
+      const existingIndex=existing ? undefined : firstLookup!==undefined && !hasHistory ? firstLookup : await lookupIndex();
       const row = existing ?? await this.receipts.keepIntent(source,name,MARENGO_MODEL,recordingIdentity(r.clock,r.sha),r.originalPath ?? r.path);
       const publicRow = existing ? {...row,owned:false} : row;
       if (existing) this.receipts.copies.push(publicRow);
