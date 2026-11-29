@@ -92,13 +92,14 @@ export function checkRoles(flags: RunRoles, file: boolean, recipe: Roles = {}) {
 }
 
 export function enginePlan(options: RunRoles & {file:boolean; recipe?:Roles; model:string; retention:"provider"|"run";
-  search?:boolean; available:boolean; twelveAvailable?:boolean; routeDecision?:RouteDecision; preview:boolean; withholdGraderClaim?:boolean; preflight?:EngineReason}): EnginePlan {
+  search?:boolean; hitsOnly?:boolean; available:boolean; twelveAvailable?:boolean; routeDecision?:RouteDecision; preview:boolean; withholdGraderClaim?:boolean; preflight?:EngineReason}): EnginePlan {
   checkRoles(options,options.file,options.recipe);
   const keys = {gemini:options.available,twelvelabs:options.routeDecision?.includeSecond ?? Boolean(options.twelveAvailable)};
-  for (const name of [options.file ? undefined : options.proposer ?? options.recipe?.proposer,options.grader ?? options.recipe?.grader]) {
+  for (const name of [options.file ? undefined : options.proposer ?? options.recipe?.proposer,options.hitsOnly ? undefined : options.grader ?? options.recipe?.grader]) {
     if (name && !keys[name as EngineName]) throw new ContractError("KEY_MISSING","Set the selected engine key before analysis.",{engine:name});
   }
   function select(key: keyof Roles): z.infer<typeof role> {
+    if (key === "grader" && options.hitsOnly) return {engine:"none",model:null,source:"flag"};
     if (key === "proposer" && options.file) return {engine:"file",model:null,source:"file"};
     const namedByLibrary = key === "proposer" && options.library !== undefined && options.recipe?.proposer === undefined;
     const flag = options[key] ?? (namedByLibrary ? "twelvelabs" : undefined);
@@ -115,7 +116,7 @@ export function enginePlan(options: RunRoles & {file:boolean; recipe?:Roles; mod
   const uses = (engine:EngineName) => planned?.proposer.engine === engine || planned?.grader.engine === engine;
   const plan:EnginePlan = {planned,expected:options.preview ? planned : null,used:options.preview ? null : planned,reason:options.routeDecision?.reason ?? null,
     retention:{gemini:uses("gemini") ? options.retention : null,twelvelabs:uses("twelvelabs") ? options.library ? "keep" : "run" : null},
-    graderToldClaim:!options.withholdGraderClaim};
+    ...(!options.hitsOnly && {graderToldClaim:!options.withholdGraderClaim})};
   if (options.preflight && defaultDualRoute(plan)) fallbackPlan(plan,options.preflight);
   return plan;
 }

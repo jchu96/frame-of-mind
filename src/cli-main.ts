@@ -401,7 +401,7 @@ program
   .addOption(new Option("--twelve-labs-shape <shape>", "Pegasus proposal structure").choices(["flat","lines"]))
   .option("--dry-run", "Preview the analysis route without a provider request")
   .option("--candidates <file>", "Grade a candidates document on the original recording clock")
-  .option("--max-shoot-moments <n>", "Maximum grading windows across the library (defaults to --max-moments)")
+  .option("--max-shoot-moments <n>", "Maximum grading windows across the library; 0 searches and ranks only (defaults to --max-moments)")
   .option("--max-moments <n|all>", "First N eligible candidates in document order, or all eligible candidates", "10")
   .option("--note <name=path>", "Per-run UTF-8 text or Markdown reference (repeatable, up to 8)", (value: string, previous: string[]) => [...previous, value], [] as string[])
   .option("--concurrency <n>", "Parallel Gemini detail requests in pass 2 (default 1)")
@@ -438,7 +438,8 @@ program
         const grader = flags.grader ?? loaded.recipe.engines?.grader;
         const preference = routePreference(flags.route,config.defaultRoute(),flags,loaded.recipe.engines,!!flags.candidates);
         const gemini = config.keyReport();
-        if (!flags.dryRun && gemini.source === "command" && (grader === "gemini" || proposer === "gemini" || (!grader && gemini.present))) {
+        const hitsOnly=shoot && flags.maxShootMoments==="0";
+        if (!hitsOnly && !flags.dryRun && gemini.source === "command" && (grader === "gemini" || proposer === "gemini" || (!grader && gemini.present))) {
           await config.providerKey();
         }
         const twelve = config.keyReport("twelvelabs");
@@ -454,14 +455,14 @@ program
             throw new UsageError("conflicting-options","Conflicting whole-shoot options.");
           const {common}=await analyzeInputs(meetingId,{...flags,source:"none",dryRun:true},undefined,loaded,true);
           const limit=flags.maxShootMoments===undefined ? common.maxIncidents : Number(flags.maxShootMoments);
-          if ((flags.maxShootMoments!==undefined && !/^[1-9]\d*$/.test(flags.maxShootMoments)) || !Number.isSafeInteger(limit))
+          if ((flags.maxShootMoments!==undefined && !/^(0|[1-9]\d*)$/.test(flags.maxShootMoments)) || !Number.isSafeInteger(limit))
             throw new UsageError("invalid-max-moments","Invalid shoot moment limit.");
           requireShootRoute(decision);
           const twelveKey=flags.dryRun ? undefined : await config.providerKey("twelvelabs");
-          const wantGemini=grader==="gemini" || (!grader && gemini.present);
+          const wantGemini=limit>0 && (grader==="gemini" || (!grader && gemini.present));
           const apiKey=!flags.dryRun && wantGemini ? await config.providerKey() : undefined;
           if (flags.dryRun) {
-            const plan=enginePlan({...common,routeDecision:decision,recipe:loaded.recipe.engines,file:false,search:true,available:gemini.present,
+            const plan=enginePlan({...common,routeDecision:decision,recipe:loaded.recipe.engines,file:false,search:true,hitsOnly:limit===0,available:gemini.present,
               twelveAvailable:twelve.present,preview:true,model:common.model ?? DEFAULT_GEMINI_MODEL});
             const scan=await readScratchReceipts();
             if (!scan.readable) throw new CliError("CAPABILITY_MISSING",shootFailureMessage,{engine:"twelvelabs",phase:"prepare",sent:false,reason:"receipts-unreadable"});
@@ -477,6 +478,8 @@ program
               progress:{report(event) {if (event.message) process.stderr.write(event.message+"\n");}}});
             if (flags.json) writeDocument(result);
             else {
+              for (const row of result.ranked) process.stdout.write([row.rank,row.queryOrdinal,row.recordingSha256,row.candidateId,
+                row.scheduled ? "scheduled" : "unscheduled",row.path ?? "-"].join("\t")+"\n");
               for (const row of result.results) process.stdout.write([row.recordingSha256,row.state,
                 row.state==="run" ? row.runId : row.state==="failed" ? [row.receiptId,row.reason].filter(Boolean).join(" ") : row.reason].join(" ")+"\n");
               process.stdout.write(result.counts.hitRecordings+" hit recordings, "+result.counts.runs+" runs, "+result.counts.unmeasured+" unmeasured.\n");
