@@ -7,7 +7,7 @@ versions for durable schemas and prompts.
 
 | Surface | Current | Change rule |
 |---|---:|---|
-| CLI/package | `0.6.13` | Semantic Versioning |
+| CLI/package | `0.6.14` | Semantic Versioning |
 | `analysis.json` schema | CLI and local Studio: `4` (meeting), `5` (video-only). Hosted Studio: `2`, `3` | increment for breaking shape/meaning |
 | `manifest.json` schema | `2` (meeting), `3` (video-only) | increment for breaking provenance changes |
 | `times.json` sidecar | `2` (default), `3` (speech snapping) | increment for breaking shape/meaning |
@@ -15,7 +15,7 @@ versions for durable schemas and prompts.
 | prompt revision | `2026-08-11.1` | increment for material instruction changes |
 | built-in recipe ID | stable string | do not rename after release |
 
-A build that is not a release bundle prints its version with `+source` (for example `0.6.13+source`)
+A build that is not a release bundle prints its version with `+source` (for example `0.6.14+source`)
 in `--version`, `doctor`, the `version` document, run manifests and the local MCP server. A release
 bundle prints the plain version. Hosted Studio reports the plain version: its deploy is its release.
 A reader that parses the version must accept the `+source` build mark.
@@ -92,6 +92,7 @@ The [CLI and MCP contract](MCP_TOOLS.md) lists the current interfaces.
 - `v0.6.11` tags its release pull request's merge commit. A fix release: in `v0.6.10` a library search found and graded its hit and then failed while writing the result; it now writes the analysis. No schema version changes; the grader's call record gains one optional field.
 - `v0.6.12` tags its release pull request's merge commit. After the provider key for the same account is replaced, the tool takes back the kept library receipts that the provider shows to be this account's, and a live library list no longer leaves out a library it could not check. The receipt file keeps its shape and `v0.6.11` still reads it; the library list reply gains two optional fields and one fixed reason is added; no existing schema version changes.
 - `v0.6.13` tags its release pull request's merge commit. A grading call that got no answer (no HTTP status, and the client recognised its own deadline or a network failure) is sent once more, inside the limit of five sends for one generation. A failed `generation_failed` row gains two optional fields, `provider` and `sends`; `attempts` keeps its meaning and still counts generations, not sends. Additive: a reader that refuses unknown fields on a failure row must allow the two.
+- `v0.6.14` tags its release pull request's merge commit. A transcript of a whole recording that has sound answers on the sound's own clock and does not read the picture: for a recording with a picture its bounds and source coverage are in samples where they were in frames or stream ticks, and a time in seconds from the file's start is unchanged. No schema version changes; the transcript documents already carried sample bounds for a sound-only recording. Three lines on stderr name a step that reads the whole file. Two bundled or locked packages move past advisories.
 - `v0.3.0` has no tag or GitHub release.
 
 ## Model and dependency updates
