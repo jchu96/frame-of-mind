@@ -26,6 +26,7 @@ A fix release for transcripts of large recordings. **Through 0.6.13, a transcrip
 
 - `ws` moves from 8.21.1 to 8.23.1 past GHSA-37g9-w4hg-h9qr (memory exhaustion through unbounded automatic pong replies). It comes in through the Gemini SDK and is bundled in the released file; the tool's own source opens no WebSocket.
 - `cross-spawn` moves from 7.0.6 to 7.1.2 past GHSA-ghv9-86vm-4v8m (command injection on Windows when spawning batch files). It is not in the released file.
+- `tar` steps back from 7.5.22 to 7.5.21, below the range of GHSA-25mm-r35j-6hgm (a synchronous unpack that never completes after a failing entry; fixed only in 8.0.0, which the package that uses it does not admit). It is in the web workspace's build chain only and is not in the released file.
 - Lockfile only; no audit exception was added.
 
 ### Not covered
