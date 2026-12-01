@@ -36,7 +36,7 @@ A fix release for transcripts of large recordings. **Through 0.6.13, a transcrip
 
 ### What was run live, and what was not
 
-- Run live by the release owner on a build of the merged change: transcripts of six small clips, with the window boundaries in seconds within one picture frame of 0.6.13's and no picture decode; on the made-up 12.6 GB file the time to the first window fell from 228 seconds to between 20 and 42 seconds; and the four-clip `analyze` check, unchanged (no printed second off, the sound-only clip right, the snap bench identical).
+- Run live by the release owner on a build of the merged change: transcripts of six small clips, with the window boundaries in seconds within one picture frame of 0.6.13's and no picture decode; on the made-up 12.6 GB file the wait before the first sound window is cut (up to the line that states the duration and the number of windows) fell from 228 seconds to 20 and 42 seconds in two runs, and what remains of it is the fingerprint; and the four-clip `analyze` check, unchanged (no printed second off, the sound-only clip right, the snap bench identical).
 - Not seen live: a recording whose sound starts late, a sound stream with no stated length, a sound decode that times out, and the Studio receipt read under a concurrent write. These rest on stand-ins in the tests.
 
 ## [0.6.13] - 2026-11-29
