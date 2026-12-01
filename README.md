@@ -882,6 +882,10 @@ states the origin, model, clock and timing grade. Use it as `--context-file`
 when literal markup-like text matters: the SRT reader strips `<…>` spans.
 `--json` adds `interview.transcript.json`, with numeric seconds and provenance.
 Its stdout document lists all three file paths, the model and the requested language.
+For a whole recording whose first sound track starts at zero, exact transcript spans
+use samples at that track’s rate, even when the file has a picture. If the sound clock
+cannot be verified, or the sound start is missing or nonzero, a recording with a picture
+uses the picture clock.
 
 A window’s reply can stop early. Lines can be missing from a transcript even when
 `transcribe` exits 0.

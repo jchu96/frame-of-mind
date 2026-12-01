@@ -2,13 +2,17 @@ import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { createScratch, rangeEncoder, releaseRangeScratch } from "../adapters/scratch.js";
 import { RangeClock, rangeUsage, type RangeRequest } from "../domain/range-clock.js";
-import { ContractError } from "../domain/contract-error.js";
+import { ContractError, UsageError } from "../domain/contract-error.js";
 import { localRecording, runMediaTool, type Recording } from "./media-tools.js";
 import { requireProof } from "./avc-samples.js";
 import { decodeBudget } from "./range-scan.js";
+import { withRecordingProgress } from "./recording-progress.js";
 
 const audioFormats = ["-protocol_whitelist", "fd", "-format_whitelist", "mov,matroska,webm,avi,wav,aiff,flac,mp3,ogg,aac"];
-const unverified = () => rangeUsage("Range requires a locally verifiable cut.");
+export class UnverifiedAudioGrid extends UsageError {
+  constructor() { super("Range requires a locally verifiable cut."); }
+}
+const unverified = (): never => { throw new UnverifiedAudioGrid(); };
 interface AudioHeader {
   index: number; codec_type: string; width?: number; height?: number; r_frame_rate?: string; avg_frame_rate?: string; sample_rate?: string; time_base?: string;
   duration_ts?: number; start_pts?: number; disposition?: { attached_pic?: number };
@@ -52,7 +56,7 @@ export function checkPcmTrace(trace: string, hz: number, start: bigint, end?: bi
 
 // If the demuxer cannot give an exact native-sample length, count decoded
 // PCM and verify continuity. Never derive N by rounding format.duration.
-export async function audioGrid(input: Recording, track: AudioHeader, seconds: number, signal?: AbortSignal) {
+export async function audioGrid(input: Recording, track: AudioHeader, seconds: number, signal?: AbortSignal, tell?: (line: string) => void) {
   const hz = Number(track.sample_rate);
   if (!Number.isSafeInteger(hz) || hz < 1) return unverified();
   const tb = /^(\d+)\/(\d+)$/.exec(track.time_base ?? "");
@@ -62,8 +66,9 @@ export async function audioGrid(input: Recording, track: AudioHeader, seconds: n
     if (BigInt(tb[2]!) > 0n && scaled % BigInt(tb[2]!) === 0n) length = scaled / BigInt(tb[2]!);
   }
   if (length === undefined) {
-    const trace = await runRecordingTool(input, "ffmpeg", ["-copyts", "-start_at_zero", "-i", "fd:",
+    const decode = () => runRecordingTool(input, "ffmpeg", ["-copyts", "-start_at_zero", "-i", "fd:",
       "-map", `0:${track.index}`, "-c:a", "pcm_f64le", "-f", "framecrc", "pipe:1"], { signal, timeoutMs: decodeBudget(seconds) });
+    const trace = await (tell ? withRecordingProgress(tell, "sound", input.identity.size, decode) : decode());
     length = checkPcmTrace(trace, hz, 0n);
   }
   return { unit: "samples" as const, rate: { num: hz, den: 1 }, length };
@@ -81,7 +86,7 @@ export async function withAudioRange<T>(path: string, request: RangeRequest, tel
   try {
     const tracks = await recordingTracks(input, signal);
     if (!tracks.audio) throw new ContractError("DECODE_FAILED", "The recording has no audio track.");
-    if (tracks.video) return unverified();
+    if (tracks.video) return rangeUsage("Range requires a locally verifiable cut.");
     const grid = await audioGrid(input, tracks.audio, tracks.seconds, signal);
     const clock = RangeClock.resolve(grid, request);
     tell(clock.rangeLine());

@@ -138,6 +138,12 @@ test.each([["pal.mp4", "25f", "51f", "50", "51", "50"], ["ntsc.mp4", "31f", "62f
     expect(srt).not.toContain("precision");
   });
 
+test("the whole transcript of pal.mp4 covers all six seconds of sound beyond its 128 picture frames", async () => {
+  const {withSourceRecording} = await import("../src/services/source-recording.js");
+  const range = await withSourceRecording(file("pal.mp4"), {}, "audio", () => {}, async (_path, clock) => clock.sourceRange);
+  expect(range).toEqual({unit: "samples", fromSample: "0", toSampleExclusive: "288000", rate: {num: 48000, den: 1}});
+});
+
 test("whole silent video keeps the native ticks of pictures at 0, 40 and 120 ms; steady video uses frames", async () => {
   const {withSourceRecording} = await import("../src/services/source-recording.js");
   const {modelSpan} = await import("../src/domain/source-bound.js");

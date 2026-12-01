@@ -13,6 +13,7 @@ import { rangeUsage, type RangeRequest } from "../domain/range-clock.js";
 import { type Bound, boundIndex, boundMillis, humanTime, modelBound, modelSpan, sourceBound, spanContainsBound } from "../domain/source-bound.js";
 import { preparationError, SourceReceipt } from "../domain/source-receipt.js";
 import { isRanged, withSourceRecording, maxRangeSeconds as resolveMaxVideoSeconds } from "./source-recording.js";
+import { withRecordingProgress } from "./recording-progress.js";
 import { applicationSetting } from "../lib/application-settings.js";
 import { ContractError, faultCode } from "../domain/contract-error.js";
 import { createScratch } from "../adapters/scratch.js";
@@ -560,7 +561,8 @@ export class AnalysisOrchestrator {
         );
       }
       const originalPath = localVideo;
-      const recordingSha256 = await sha256File(originalPath);
+      const tellProgress = (line: string) => { if (!execution.jobScratchRoot) process.stderr.write(line + "\n"); };
+      const recordingSha256 = await withRecordingProgress(tellProgress, "fingerprint", (await stat(originalPath)).size, () => sha256File(originalPath));
       if (options.expectedVideoSha256 && recordingSha256 !== options.expectedVideoSha256) {
         throw new Error("Selected recording no longer matches its staged media receipt.");
       }
@@ -570,7 +572,7 @@ export class AnalysisOrchestrator {
         if (preparing) preparing.receipt = receipt;
         return receipt;
       };
-      return await this.sourceRecording(originalPath, {from:options.from,to:options.to,timecodeRate:options.timecodeRate,signal:execution.signal,onSourceResolved:resolved}, "analysis",
+      return await this.sourceRecording(originalPath, {from:options.from,to:options.to,timecodeRate:options.timecodeRate,signal:execution.signal,onSourceResolved:resolved,tellProgress}, "analysis",
         line => process.stderr.write(line + "\n"), async (localVideo, sourceClock, hasAudio,picture) => {
       const receipt = preparing?.receipt ?? resolved(sourceClock);
       const soundOnly = sourceClock.grid.unit === "samples";

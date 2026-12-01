@@ -8,6 +8,9 @@ Semantic Versioning.
 ### Fixed
 
 - Adding or deleting a recording in local Studio no longer returns HTTP 500 when a job updates its media receipt at the same time.
+- Whole-recording transcription can start cutting sound after fingerprinting without scanning the picture. Exact transcript bounds, source range and coverage use samples at the first sound track’s rate. The receipt gives `sourceLengthSamples`, marks picture timing as unread (`unavailable`) and omits `sourceTiming`. Times still count from the file’s start. Rounding a window boundary can move it by less than one picture frame. The final window, window count and reported duration follow the sound’s length.
+- A recording with a picture still decodes its picture if the sound start is missing or nonzero (including late sound), or if its sample clock cannot be verified. This includes a sound decoder that is unavailable, times out, exceeds its scan limit or fails. An empty edit that delays sound while reporting a zero start can leave its tail out of the transcript. The transcript result retains its other fields. Analysis spans, ranged transcripts and the SRT and speaker file formats keep their previous behavior.
+- Fingerprinting and whole-recording timing decodes now report the step and file size on stderr when they start and every 30 seconds until they finish.
 
 ## [0.6.13] - 2026-11-29
 
