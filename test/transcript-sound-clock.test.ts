@@ -113,11 +113,15 @@ test.each(["cancel", "changed source"])("a %s during sound decode never starts a
   expect(tool).toHaveBeenCalledTimes(2);
 });
 
-test.each(["return", "throw"])("recording progress repeats exactly until %s", async exit => {
+test.each([
+  ["fingerprint", "Reading the recording to fingerprint it", "return"],
+  ["picture", "Decoding every picture frame to measure its timing", "throw"],
+  ["sound", "Decoding the sound to count its samples", "return"],
+] as const)("%s progress repeats exactly until its work settles", async (step, description, exit) => {
   vi.useFakeTimers();
   const tell = vi.fn();
-  const line = "Reading the recording to fingerprint it: 12600000000 bytes.";
-  const work = withRecordingProgress(tell, "fingerprint", 12600000000n, async () => {
+  const line = `${description}: 12600000000 bytes.`;
+  const work = withRecordingProgress(tell, step, 12600000000n, async () => {
     expect(tell.mock.calls.flat()).toEqual([line]);
     vi.advanceTimersByTime(29_999);
     expect(tell).toHaveBeenCalledTimes(1);
