@@ -77,13 +77,16 @@ test.each([
   ["unknown start", {...audio, start_pts: undefined}],
   ["invalid rate", {...audio, sample_rate: "N/A"}],
   ["discontinuous", {...audio, duration_ts: undefined}],
+  ["timed-out", {...audio, duration_ts: undefined}],
 ] as const)("a %s sound clock falls back to the picture scan", async (kind, track) => {
   const tell = vi.fn();
   const tool = vi.spyOn(media, "runMediaTool").mockResolvedValueOnce(header(picture, track));
-  if (kind === "discontinuous") tool.mockImplementationOnce(async (binary, args) => {
+  const decodesSound = track.duration_ts === undefined;
+  if (decodesSound) tool.mockImplementationOnce(async (binary, args) => {
     expect(tell).toHaveBeenLastCalledWith(soundLine);
     expect(binary).toBe("ffmpeg");
     expect(args).toEqual(expect.arrayContaining(["-map", "0:1"]));
+    if (kind === "timed-out") throw new ContractError("DECODE_FAILED", "ffmpeg timed out.");
     return "#tb 0: 1/48000\n0, 0, 5, 48";
   });
   tool.mockImplementationOnce(async (binary, args) => {
@@ -93,7 +96,7 @@ test.each([
     return pictureRows();
   });
   expect((await resolveClock(tell)).grid).toMatchObject({unit: "frames", rate: {num: 30000, den: 1001}, length: 1920n});
-  expect(tell.mock.calls.flat()).toEqual(kind === "discontinuous" ? [soundLine, pictureLine] : [pictureLine]);
+  expect(tell.mock.calls.flat()).toEqual(decodesSound ? [soundLine, pictureLine] : [pictureLine]);
 });
 
 test("a whole sound-only decode counts samples and preserves the no-picture receipt", async () => {
@@ -111,7 +114,10 @@ test.each(["cancel", "changed source"])("a %s during sound decode never starts a
   const failure = new ContractError(kind === "cancel" ? "CANCELLED" : "CONFLICT", kind);
   const tool = vi.spyOn(media, "runMediaTool").mockResolvedValueOnce(header(picture, {...audio, duration_ts: undefined}))
     .mockImplementationOnce(async () => {
-      if (kind === "cancel") controller.abort(failure);
+      if (kind === "cancel") {
+        controller.abort(failure);
+        throw new ContractError("DECODE_FAILED", "ffmpeg timed out.");
+      }
       throw failure;
     });
   await expect(resolveClock(vi.fn(), "audio", controller.signal)).rejects.toBe(failure);

@@ -75,7 +75,14 @@ export async function withSourceRecording<T>(path: string, options: SourceOption
     if (needs === "audio" && tracks.audio?.start_pts === 0) {
       const grid = await audioGrid(source, tracks.audio, tracks.seconds, signal, tellProgress).catch(error => {
         signal?.throwIfAborted();
-        if (!(error instanceof UnverifiedAudioGrid)) throw error;
+        const code = faultCode(error);
+        if (error instanceof UnverifiedAudioGrid || code === "DECODE_FAILED" || code === "CAPABILITY_MISSING") return;
+        // faultCode also maps unknown exceptions to COMMAND_FAILED. Only accept a tool failure here.
+        if (code === "COMMAND_FAILED" && error instanceof Error) {
+          if ("code" in error && error.code === "COMMAND_FAILED") return;
+          if (error.message === "ffmpeg output exceeded its scan limit." || error.message === "ffmpeg timed out.") return;
+        }
+        throw error;
       });
       if (grid) {
         signal?.throwIfAborted();

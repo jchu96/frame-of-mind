@@ -969,6 +969,8 @@ when the recording has a picture. The receipt then says `frameTiming.unread` is
 With a picture present, a nonzero or missing sound `start_pts` keeps the picture
 clock. This includes late sound. Such a file still decodes every picture frame,
 as does a file whose sound rate or decoded sample continuity cannot be verified.
+The same picture scan runs if the sound decoder is unavailable, times out,
+exceeds its scan limit or otherwise fails to count the samples.
 An empty edit that delays the sound but reports a zero start can leave the tail
 outside the planned transcript.
 
