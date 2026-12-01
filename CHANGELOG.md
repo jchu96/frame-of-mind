@@ -5,12 +5,39 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.6.14] - 2026-12-01
+
+A fix release for transcripts of large recordings. **Through 0.6.13, a transcript of a recording with a picture decoded every picture frame, in silence, before it cut any sound.** It did so to prove the picture's frame grid, which a transcript does not need. On a made-up 12.6 GB, 20.5-minute file that was more than three minutes with nothing on stderr; the fingerprint before it was also silent. A sound-only copy of the same recording started at once.
+
 ### Fixed
 
-- Adding or deleting a recording in local Studio no longer returns HTTP 500 when a job updates its media receipt at the same time.
-- Whole-recording transcription can start cutting sound after fingerprinting without scanning the picture. Exact transcript bounds, source range and coverage use samples at the first sound track’s rate. The receipt gives `sourceLengthSamples`, marks picture timing as unread (`unavailable`) and omits `sourceTiming`. Times still count from the file’s start. Rounding a window boundary can move it by less than one picture frame. The final window, window count and reported duration follow the sound’s length.
-- A recording with a picture still decodes its picture if the sound start is missing or nonzero (including late sound), or if its sample clock cannot be verified. This includes a sound decoder that is unavailable, times out, exceeds its scan limit or fails. An empty edit that delays sound while reporting a zero start can leave its tail out of the transcript. The transcript result retains its other fields. Analysis spans, ranged transcripts and the SRT and speaker file formats keep their previous behavior.
-- Fingerprinting and whole-recording timing decodes now report the step and file size on stderr when they start and every 30 seconds until they finish.
+- **A transcript answers on the sound's own clock and does not read the picture.** For a whole recording that has sound, the clock comes from the first sound stream, in samples at its rate, whether or not there is a picture. Sound is still cut in seconds from the file's start, so a time in seconds means what it meant before. A window boundary can move by less than one picture frame, because it now sits on a sample. The window count, the last window's end and the `duration:` figure follow the sound's length.
+- **What a reader sees for a recording with a picture.** The bounds in `transcript.json`, the source range and the coverage are in samples where they were in frames (or in stream ticks for a varying rate). The receipt gives `sourceLengthSamples`, has no `sourceTiming` word, and says the picture's timing was not read (`frameTiming.unread` is `unavailable`); it does not say there is no picture. The result documents keep their other fields. A sound-only recording already answered this way. A reader that expected frame bounds from a video's transcript must take sample bounds.
+- **When a transcript still reads the picture.** With a picture present, a transcript takes the previous path, unchanged, and still decodes every frame when the sound stream's start is not 0 or is missing (sound that begins late, for one), or when the sound stream cannot give a sample clock: an unusable sample rate, a decode that is not continuous, or a sound decode that times out, fails or has no tool. A run that succeeded before does not fail now.
+- **A step that reads the whole file says so.** Three lines on stderr, each printed when the step starts and again, byte for byte the same, every 30 seconds while it runs; `BYTES` is the file's size as a plain number:
+  - `Reading the recording to fingerprint it: BYTES bytes.` in `transcribe` and `analyze`;
+  - `Decoding every picture frame to measure its timing: BYTES bytes.` in `analyze`, and in a transcript on the previous path;
+  - `Decoding the sound to count its samples: BYTES bytes.` when the sound's header states no length.
+
+  Inside a job none of the three is printed. Lines that existed before are unchanged.
+- **Local Studio: adding or deleting a recording while a job finishes.** Reading a media session's receipt no longer answers HTTP 500 when the receipt is rewritten at the same moment. The read still refuses a symbolic link and anything that is not a regular file.
+
+### Dependencies
+
+- `ws` moves from 8.21.1 to 8.23.1 past GHSA-37g9-w4hg-h9qr (memory exhaustion through unbounded automatic pong replies). It comes in through the Gemini SDK and is bundled in the released file; the tool's own source opens no WebSocket.
+- `cross-spawn` moves from 7.0.6 to 7.1.2 past GHSA-ghv9-86vm-4v8m (command injection on Windows when spawning batch files). It is not in the released file.
+- Lockfile only; no audit exception was added.
+
+### Not covered
+
+- `analyze`, every run with `--from` or `--to`, and a recording with no sound are unchanged. `analyze` still decodes the picture, now with its line.
+- A recording whose sound is delayed by an empty edit that still reports a start of 0: its tail can be left out of the transcript, as it already is for a sound-only recording of that kind.
+- A unit other than the file's own. Converting a sample position to an editing timeline's unit is the reader's, through `exact-time`.
+
+### What was run live, and what was not
+
+- Run live by the release owner on a build of the merged change: transcripts of six small clips, with the window boundaries in seconds within one picture frame of 0.6.13's and no picture decode; on the made-up 12.6 GB file the time to the first window fell from 228 seconds to between 20 and 42 seconds; and the four-clip `analyze` check, unchanged (no printed second off, the sound-only clip right, the snap bench identical).
+- Not seen live: a recording whose sound starts late, a sound stream with no stated length, a sound decode that times out, and the Studio receipt read under a concurrent write. These rest on stand-ins in the tests.
 
 ## [0.6.13] - 2026-11-29
 
