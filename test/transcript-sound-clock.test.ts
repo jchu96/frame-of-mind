@@ -1,8 +1,13 @@
 import { statSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test, vi } from "vitest";
 import { ContractError } from "../src/domain/contract-error.js";
 import { SourceReceipt } from "../src/domain/source-receipt.js";
+import { builtInRecipe } from "../src/recipes/index.js";
+import { AnalysisOrchestrator } from "../src/services/analyze.js";
 import { planTranscriptionWindows } from "../src/services/audio.js";
 import * as media from "../src/services/media-tools.js";
 import { withRecordingProgress } from "../src/services/recording-progress.js";
@@ -111,6 +116,38 @@ test.each(["cancel", "changed source"])("a %s during sound decode never starts a
     });
   await expect(resolveClock(vi.fn(), "audio", controller.signal)).rejects.toBe(failure);
   expect(tool).toHaveBeenCalledTimes(2);
+});
+
+test.each(["job", "foreground"])("analyze preserves the range line and routes whole-file progress in a %s", async mode => {
+  const root = await mkdtemp(join(tmpdir(), "analyze-recording-progress-"));
+  const video = join(root, "fixture.mp4");
+  try {
+    await writeFile(video, "x");
+    const service = new AnalysisOrchestrator({
+      createContextSource() { throw Error("Unexpected context"); },
+      createAnalyzer() { throw Error("Unexpected upload"); },
+    });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const tool = vi.spyOn(media, "runMediaTool");
+    const stop = new ContractError("CONFLICT", "Stop during preparation.");
+    for (const step of ["range", "picture", "sound"]) {
+      if (step === "picture") tool.mockResolvedValueOnce(header(picture, audio));
+      if (step === "sound") tool.mockResolvedValueOnce(header({...audio, duration_ts: undefined}));
+      tool.mockRejectedValueOnce(stop);
+      stderr.mockClear();
+      await expect(service.analyze({video, outputRoot: root, contextMode: "none", apiKey: "fixture",
+        recipe: builtInRecipe("decisions"), customRecipe: false, recipeSha256: "a".repeat(64), recipeRevision: "fixture",
+        maxIncidents: 1, screenshots: false, calibrate: false, keepUpload: false, derivedTranscript: false,
+        ...(step === "range" && {from: "0", to: "5"})}, mode === "job" ? {jobScratchRoot: root} : {})).rejects.toBe(stop);
+      const lines = stderr.mock.calls.map(([line]) => String(line));
+      expect(lines.filter(line => line.startsWith("Cutting source"))).toEqual(step === "range"
+        ? ["Cutting source [0,5): seek — reading stream headers\n"] : []);
+      const progress = ["Reading the recording to fingerprint it: 1 bytes.\n"];
+      if (step === "picture") progress.push("Decoding every picture frame to measure its timing: 1 bytes.\n");
+      if (step === "sound") progress.push("Decoding the sound to count its samples: 1 bytes.\n");
+      expect(lines.filter(line => /^(Reading the recording|Decoding)/.test(line))).toEqual(mode === "job" ? [] : progress);
+    }
+  } finally { await rm(root, {recursive: true, force: true}); }
 });
 
 test.each([

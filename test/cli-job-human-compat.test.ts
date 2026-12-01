@@ -79,7 +79,10 @@ it("human analyze and transcribe write the versioned artifact bytes, output stre
       }
       files[relative(root, path).split(sep).join("/")] = createHash("sha256").update(bytes).digest("hex");
     }
-    // The two new stderr receipts are additive to the original stream oracle.
+    // Both commands fingerprint the seven-byte input. Keep the original stream oracle for the other lines.
+    const fingerprint = "Reading the recording to fingerprint it: 7 bytes.\n";
+    expect(streams[1]!.filter(line => line === fingerprint)).toEqual([fingerprint, fingerprint]);
+    streams[1] = streams[1]!.filter(line => line !== fingerprint);
     expect(streams[1]!.filter(line => line.startsWith("retention:"))).toEqual(["retention: provider\n", "retention: run\n"]);
     streams[1] = streams[1]!.filter(line => !line.startsWith("retention:"));
     // The fixture's sound track is silent, so its transcript line is noted as quiet.

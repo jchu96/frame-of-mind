@@ -13,11 +13,16 @@ import { decodeBudget } from "./range-scan.js";
 import { withVideoRange } from "./video-range.js";
 import { withRecordingProgress } from "./recording-progress.js";
 
-export interface SourceOptions extends RangeRequest { timecodeRate?: string; signal?: AbortSignal; onSourceResolved?: (clock: RangeClock) => void }
+export interface SourceOptions extends RangeRequest {
+  timecodeRate?: string;
+  signal?: AbortSignal;
+  onSourceResolved?: (clock: RangeClock) => void;
+  tellProgress?: (line: string) => void;
+}
 export async function withSourceRecording<T>(path: string, options: SourceOptions, needs: "audio" | "analysis" | "video",
   tell: (line: string) => void, consume: (file: string, clock: RangeClock, hasAudio?: boolean, picture?: {width?:number;height?:number}) => Promise<T>) {
   const source = await localRecording(path);
-  const {signal} = options;
+  const {signal, tellProgress = tell} = options;
   const ranged = isRanged(options);
   const beforeCut = (clock: RangeClock) => {
     options.onSourceResolved?.(clock);
@@ -68,7 +73,7 @@ export async function withSourceRecording<T>(path: string, options: SourceOption
   let clock: RangeClock;
   if (tracks.video) {
     if (needs === "audio" && tracks.audio?.start_pts === 0) {
-      const grid = await audioGrid(source, tracks.audio, tracks.seconds, signal, tell).catch(error => {
+      const grid = await audioGrid(source, tracks.audio, tracks.seconds, signal, tellProgress).catch(error => {
         signal?.throwIfAborted();
         if (!(error instanceof UnverifiedAudioGrid)) throw error;
       });
@@ -83,7 +88,7 @@ export async function withSourceRecording<T>(path: string, options: SourceOption
       const decode = () => runRecordingTool(source, "ffprobe",
         [...timingArguments(String(tracks.video!.index), true), "fd:"], {signal, timeoutMs:decodeBudget(tracks.seconds)});
       const scan = await readPacketTiming(() => needs === "video" ? decode()
-        : withRecordingProgress(tell, "picture", source.identity.size, decode), signal);
+        : withRecordingProgress(tellProgress, "picture", source.identity.size, decode), signal);
       frameTiming = scan.frameTiming;
       if (scan.error) throw scan.error;
       frameTicks = (scan.data?.frames ?? []).map(frame => frame.pts)
@@ -112,7 +117,7 @@ export async function withSourceRecording<T>(path: string, options: SourceOption
     }
     clock.grid.frameTiming = frameTiming;
   } else {
-    clock = RangeClock.resolve(await audioGrid(source, tracks.audio!, tracks.seconds, signal, tell), {});
+    clock = RangeClock.resolve(await audioGrid(source, tracks.audio!, tracks.seconds, signal, tellProgress), {});
   }
   return consumeChecked(clock);
 

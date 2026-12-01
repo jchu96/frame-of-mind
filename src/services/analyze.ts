@@ -561,8 +561,8 @@ export class AnalysisOrchestrator {
         );
       }
       const originalPath = localVideo;
-      const tell = (line: string) => { if (!execution.jobScratchRoot) process.stderr.write(line + "\n"); };
-      const recordingSha256 = await withRecordingProgress(tell, "fingerprint", (await stat(originalPath)).size, () => sha256File(originalPath));
+      const tellProgress = (line: string) => { if (!execution.jobScratchRoot) process.stderr.write(line + "\n"); };
+      const recordingSha256 = await withRecordingProgress(tellProgress, "fingerprint", (await stat(originalPath)).size, () => sha256File(originalPath));
       if (options.expectedVideoSha256 && recordingSha256 !== options.expectedVideoSha256) {
         throw new Error("Selected recording no longer matches its staged media receipt.");
       }
@@ -572,8 +572,8 @@ export class AnalysisOrchestrator {
         if (preparing) preparing.receipt = receipt;
         return receipt;
       };
-      return await this.sourceRecording(originalPath, {from:options.from,to:options.to,timecodeRate:options.timecodeRate,signal:execution.signal,onSourceResolved:resolved}, "analysis",
-        tell, async (localVideo, sourceClock, hasAudio,picture) => {
+      return await this.sourceRecording(originalPath, {from:options.from,to:options.to,timecodeRate:options.timecodeRate,signal:execution.signal,onSourceResolved:resolved,tellProgress}, "analysis",
+        line => process.stderr.write(line + "\n"), async (localVideo, sourceClock, hasAudio,picture) => {
       const receipt = preparing?.receipt ?? resolved(sourceClock);
       const soundOnly = sourceClock.grid.unit === "samples";
       const recordingMimeType = soundOnly && ["video/mp4", "audio/mp4", "video/quicktime"].includes(mimeType)
