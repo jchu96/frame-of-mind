@@ -961,6 +961,27 @@ An adopted contribution supplies this standalone workflow. It uses the same
 600-second transcription windows, 15-second lead-in overlap, prompt, schema,
 model and merge as the analyze ladder.
 
+For a whole recording, read exact spans and coverage in samples at the first sound
+track’s rate when its clock is verified and its start is zero. This also applies
+when the recording has a picture. The receipt then says `frameTiming.unread` is
+`unavailable`. A sound-only recording says `no picture`.
+
+With a picture present, a nonzero or missing sound `start_pts` keeps the picture
+clock. This includes late sound. Such a file still decodes every picture frame,
+as does a file whose sound rate or decoded sample continuity cannot be verified.
+An empty edit that delays the sound but reports a zero start can leave the tail
+outside the planned transcript.
+
+During a fingerprint or a whole-recording decode, stderr prints the applicable
+line at the start and every 30 seconds. `BYTES` is the input file size in bytes.
+An exact sample count in the sound header needs no decode.
+
+```text
+Reading the recording to fingerprint it: BYTES bytes.
+Decoding every picture frame to measure its timing: BYTES bytes.
+Decoding the sound to count its samples: BYTES bytes.
+```
+
 Standalone and derived transcription ask for the original spoken languages,
 including switches within a sentence, and instruct the model never to translate.
 `Speaker 1`, `[inaudible]` and `[crosstalk]` are format markers for speech in

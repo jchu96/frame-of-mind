@@ -1,4 +1,6 @@
 import { fixtureSource } from "./helpers/source-clock.js";
+import * as mediaTools from "../src/services/media-tools.js";
+import { withSourceRecording } from "../src/services/source-recording.js";
 import { FileContextSource } from "../src/adapters/file-context.js";
 import { validateCliDocument } from "./helpers/cli-schema.js";
 import { createHash } from "node:crypto";
@@ -539,6 +541,29 @@ describe("output", () => {
     expect(await readdir(f.root)).toEqual(["synthetic.mp4", "synthetic.srt", "synthetic.transcript.json", "synthetic_speakers.txt"]);
     const plain = await fixture(10); await cli(plain);
     expect(await readdir(plain.root)).toEqual(["synthetic.mp4", "synthetic.srt", "synthetic_speakers.txt"]);
+  });
+
+  it("writes the same result fields on a whole recording's sample clock", async () => {
+    const base = await fixture(10);
+    await cli(base, ["--json"]);
+    const f = await fixture(10);
+    f.deps.withSourceRecording = withSourceRecording;
+    const tool = vi.spyOn(mediaTools, "runMediaTool").mockImplementation(async () => {
+      expect(f.deps.stderr).toHaveBeenCalledWith("Reading the recording to fingerprint it: 15 bytes.");
+      return JSON.stringify({streams: [{index: 0, codec_type: "video"}, {index: 1, codec_type: "audio",
+        start_pts: 0, sample_rate: "48000", time_base: "1/48000", duration_ts: 480000}]});
+    });
+    await cli(f, ["--json"]);
+    expect(tool).toHaveBeenCalledTimes(1);
+    const output = (run: typeof f) => validateCliDocument("transcribe", run.deps.stdout.mock.calls[0]![0]);
+    const exported = async (run: typeof f) => JSON.parse(await readFile(join(run.root, "synthetic.transcript.json"), "utf8"));
+    const transcript = await exported(f);
+    expect(transcript.segments[0].exactSpan).toMatchObject({start: {unit: "sample", samples: "96000"},
+      endExclusive: {unit: "sample", samples: "192000"}});
+    for (const [old, current] of [[output(base), output(f)], [await exported(base), transcript]]) {
+      expect(Object.keys(current).sort()).toEqual(Object.keys(old).map(k => k === "sourceLengthFrames" ? "sourceLengthSamples" : k).sort());
+      expect(current).toMatchObject({sourceLengthSamples: "480000", coverage: {full: true, covered: [["0", "480000"]]}});
+    }
   });
 });
 

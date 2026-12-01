@@ -121,6 +121,13 @@ CLI and local Studio pair analysis 4 with manifest 2 for meetings and analysis 5
 
 `exactSpan` stores `start` and `endExclusive` on the source grid. A bound carries `frames` with `unit: "video-frame"`, `samples` with `unit: "sample"`, or `ticks` with `unit: "tick"`. Counts are unsigned decimal strings. Frames and samples use `rate: {num,den}` in units per second. Stream ticks use `tick: {num,den}` in seconds per tick. Each bound carries its origin and precision. For origin `snap`, `precisionMs` is 300 for a noisy edge, 50 for a clean edge at 32 kHz or above, and 200 for other clean edges. Each exact alternative carries the precision of the edge it identifies. A model bound also carries the visible support for that reported second.
 
+Whole-file transcript spans, window starts and coverage use samples when the
+first sound track starts at zero and has a verified sample clock. With a
+picture present, the receipt then carries `sourceLengthSamples` and
+`frameTiming: {varying: null, frames: null, unread: "unavailable"}` and omits
+`sourceTiming`. A missing or nonzero sound start, or an unverifiable sound grid,
+keeps that file on its picture clock. Ranged transcripts retain their cut clock.
+
 Renderers must reject unsupported future major schema versions instead of
 guessing. Compatible optional fields may be added without incrementing schema
 version only when old consumers safely ignore them.

@@ -19,6 +19,7 @@ import { resolveTranscriptLanguage } from "../domain/transcript-language.js";
 import { resolveRetention, type RetentionFlags } from "../domain/retention.js";
 import type { DerivedTranscriptionSegment } from "../domain/types.js";
 import { sha256File } from "../lib/files.js";
+import { withRecordingProgress } from "./recording-progress.js";
 import { markQuietLines, measureTrack } from "./transcript-coverage.js";
 import { decodeSpeechEnvelope, extractAudioTrack, planTranscriptionWindows, probeDurationSeconds } from "./audio.js";
 import { windowOnGrid, mergeTranscriptionChunks, offsetTranscriptionSegments, TranscriptWindowTimeError } from "./transcript.js";
@@ -101,8 +102,10 @@ async function transcribeRecording(options: TranscribeOptions, injected: Partial
   const stem = basename(input, extname(input));
   const paths = [join(output, `${stem}.srt`), join(output, `${stem}_speakers.txt`),
     ...(options.json ? [join(output, `${stem}.transcript.json`)] : [])];
+  let bytes: number;
   try {
     const original = await stat(input);
+    bytes = original.size;
     if (!original.isFile()) throw new TranscribeError("Check the input file; expected a regular file.", "INVALID_INPUT");
     for (const path of paths) {
       await assertTranscriptTarget(path, options.force);
@@ -119,7 +122,7 @@ async function transcribeRecording(options: TranscribeOptions, injected: Partial
     throw new TranscribeError("Check the input file and output targets; existing targets require --force. See docs/RUNBOOK.md §3.11.", faultCode(error));
   }
   await job?.authorize();
-  const digest = await sha256File(input);
+  const digest = await withRecordingProgress(deps.stderr, "fingerprint", bytes, () => sha256File(input));
   let receipt: SourceReceipt | undefined;
   let reported = false;
   const resolved = (clock: RangeClock) => receipt ??= new SourceReceipt(clock, digest, maxRangeSeconds());
