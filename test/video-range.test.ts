@@ -1,6 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import * as audioRange from "../src/services/audio-range.js";
+import { withSourceRecording } from "../src/services/source-recording.js";
+import { timingArguments } from "../src/services/media-probe.js";
 import { childEnvironment } from "../src/lib/child-env.js";
 import { mediaHelper } from "../src/services/media-helpers.js";
 import { displayOrder, packetRow, scanRange } from "../src/services/range-scan.js";
@@ -97,6 +100,34 @@ test.each([
   expect(events).toContain(reason);
   expect(selection.seek).toBeUndefined();
   expect(selection.clock.from).toBe(31n);
+});
+
+test.each(["pal.mp4", "mpeg4.mp4", "varying.mp4", "edited.mp4"])("packet-clock-equals-decode-clock on %s", async name => {
+  const path = file(name);
+  const tracks = await audioRange.recordingTracks(await localRecording(path));
+  // Some timing fixtures contain only picture. Supply an audio track in the
+  // header so they exercise the transcript path with their real video packets.
+  const header = vi.spyOn(audioRange, "recordingTracks").mockResolvedValue({...tracks, audio: tracks.audio ?? {index: 1, codec_type: "audio"}});
+  const tool = vi.spyOn(audioRange, "runRecordingTool");
+  const resolveClock = (need: "video" | "audio") => withSourceRecording(path, {}, need, () => {}, async (_path, clock) => clock);
+  try {
+    const decode = await resolveClock("video");
+    const decodeArgs = [...timingArguments(String(tracks.video!.index), true), "fd:"];
+    expect(tool.mock.calls.map(call => call[2])).toEqual([decodeArgs]);
+    tool.mockClear();
+    const transcript = await resolveClock("audio");
+    expect(transcript).toEqual(decode);
+    const calls = tool.mock.calls.map(call => call[2]);
+    expect(calls[0]).toEqual(["-select_streams", String(tracks.video!.index), "-show_entries",
+      "stream=r_frame_rate,avg_frame_rate,time_base,nb_frames:packet=pts,duration,flags", "-of", "compact", "fd:"]);
+    if (name === "varying.mp4" || name === "edited.mp4") {
+      expect(calls.slice(1)).toEqual([decodeArgs]);
+      if (name === "varying.mp4") expect(transcript.frameTicks).toEqual([0, 40, 120]);
+    } else {
+      expect(calls).toHaveLength(1);
+      expect(transcript.grid.unit).toBe("frames");
+    }
+  } finally { tool.mockRestore(); header.mockRestore(); }
 });
 
 test("audio-only cut preserves every native PCM sample on a moved 44100 Hz interval", async () => {

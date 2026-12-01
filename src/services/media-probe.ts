@@ -1,6 +1,6 @@
 import { recordingTracks } from "./audio-range.js";
-import { readPacketTiming } from "./packet-timing.js";
-import type { FrameTiming } from "../domain/frame-timing.js";
+import { compactTimingRows, readPacketTiming, wholeTick } from "./packet-timing.js";
+import { classifyFrameTiming, parseFrameTick, type FrameTiming } from "../domain/frame-timing.js";
 import { ContractError, FrameGridError, faultCode, noVideoStream } from "../domain/contract-error.js";
 import { resolve } from "node:path";
 import { sameRate } from "../domain/media-clock.js";
@@ -56,6 +56,22 @@ export function timingArguments(selector: string, includePackets = false) {
   const entries = "stream=r_frame_rate,avg_frame_rate,time_base,nb_frames,nb_read_frames:frame=pts,duration,pkt_duration";
   return ["-select_streams", selector, "-count_frames", "-show_entries", includePackets ? entries + ":packet=pts" : entries,
     "-of", includePackets ? "compact" : "json"];
+}
+export function measurePacketGrid(raw: string) {
+  let stream: Record<string, string> | undefined;
+  const packets: {pts: number; duration: number}[] = [];
+  for (const {section, fields} of compactTimingRows(raw)) {
+    if (section === "stream") stream = fields;
+    if (section !== "packet") continue;
+    const pts = wholeTick(fields.pts), duration = wholeTick(fields.duration);
+    if (pts === undefined || !Number.isSafeInteger(pts) || duration === undefined || !Number.isSafeInteger(duration)
+      || duration <= 0 || !/^[K_]+$/.test(fields.flags ?? "")) return;
+    packets.push({pts, duration});
+  }
+  if (packets.length < 2 || stream?.nb_frames !== String(packets.length)) return;
+  packets.sort((a, b) => a.pts - b.pts);
+  const grid = measureTiming({streams: [stream], frames: packets});
+  return {...grid, frameTiming: classifyFrameTiming(packets.map(packet => packet.pts), parseFrameTick(stream.time_base))};
 }
 function readTiming(path: string, selector: string, signal?: AbortSignal, seconds = 0, timeoutMs = timingScanTimeoutMs(seconds), includePackets = false) {
   return runMediaTool("ffprobe", [...localVideoInput(), ...timingArguments(selector, includePackets), path], {signal, timeoutMs});

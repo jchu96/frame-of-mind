@@ -1,7 +1,16 @@
 import { classifyFrameTiming, parseFrameTick, type FrameTiming } from "../domain/frame-timing.js";
 
-function wholeTick(value?: string) {
+export function wholeTick(value?: string) {
   return value && /^-?\d+$/.test(value) ? Number(value) : undefined;
+}
+
+export function* compactTimingRows(raw: string) {
+  for (const row of raw.split("\n")) {
+    if (!row) continue;
+    const [section, ...columns] = row.split("|side_data", 1)[0]!.split("|");
+    const fields = Object.fromEntries(columns.map(column => column.split("=", 2)));
+    yield {section, fields};
+  }
 }
 
 // The compact writer labels each section and field. Collect packet PTS for the
@@ -17,10 +26,7 @@ export async function readPacketTiming(read: () => Promise<string>, signal?: Abo
   const pts: (number | undefined)[] = [];
   const streams: Record<string, string>[] = [];
   const frames: {pts?: number; duration?: number}[] = [];
-  for (const row of raw.split("\n")) {
-    if (!row) continue;
-    const [section, ...columns] = row.split("|side_data", 1)[0]!.split("|");
-    const fields = Object.fromEntries(columns.map(column => column.split("=", 2)));
+  for (const {section, fields} of compactTimingRows(raw)) {
     if (section === "packet") pts.push(wholeTick(fields.pts));
     if (section === "frame") frames.push({pts: wholeTick(fields.pts), duration: wholeTick(fields.duration ?? fields.pkt_duration)});
     if (section === "stream") streams.push(fields);

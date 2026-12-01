@@ -688,6 +688,8 @@ Each range has its own upload, cost and retention period. A range cannot use `--
 Whole-file video whose frame times are not evenly spaced, or cannot be proven even, uses the stream's native ticks; the manifest says which in `sourceTiming`: `uneven` or `unproven`. In `{unit:"tick", ticks:"120", tick:{num:1,den:1000}}`, the position is 120 ms. Standard SRT cues carry source milliseconds. Transcription emits a source coverage receipt on stderr and writes the transcript JSON only with `--json`.
 An absent `sourceTiming` on a whole-file video means the recording has one proven frame rate.
 
+For a whole recording, `transcribe` can prove the frame grid from picture packets and proceed straight to cutting sound. When the packet count, flags or timing cannot establish that grid, including on varying-rate video, it decodes the picture to measure the clock. The fingerprint and each timing scan report their progress on stderr every 30 seconds from the start.
+
 ### Read the picture timing before choosing a cut
 
 `probe --json` returns `frameTiming` for the primary picture stream. If the frame grid cannot be verified, look for `error.details.frameTiming` on the `INVALID_RATE` refusal. Whole-file and ranged analysis manifests and transcription receipts carry the report for the original recording.

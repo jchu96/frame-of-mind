@@ -940,6 +940,16 @@ For a voice recording, pass the file to `analyze --source none --video`. Read wh
 
 Before a cut, read `frameTiming` in `probe --json`, or `error.details.frameTiming` if exact-rate verification returns `INVALID_RATE`. Analysis and transcription also record it for the original input. A clip can measure steady and still have an odd gap. When `sourceTiming` is present, place edits on the stream clock in `sourceRange`. Whole-file analysis and transcription remain available when a frame grid cannot be proved.
 
+For a whole recording with picture, `transcribe` reads the picture packets first. If they prove a clean frame grid, transcription proceeds to the sound. Otherwise it decodes the picture to measure the clock. A varying-rate recording still takes that decode. Whole-file analysis measures the decoded frames.
+
+Each of these steps writes a line to stderr when it starts and repeats the same line every 30 seconds until it finishes. `BYTES` is the recording size in decimal digits.
+
+```text
+Reading the recording to fingerprint it: BYTES bytes.
+Reading picture packet times: BYTES bytes.
+Decoding every picture frame to measure its timing: BYTES bytes.
+```
+
 `frames` counts distinct packet presentation times in a measured report. `averageFramesPerSecond` covers the full interval. For each sustained rate, `framesPerSecond` and `gapMs` describe its mean gap and `share` gives its fraction of all gaps. `oddGaps` and `oddShare` cover the remainder. If `varying` is null, read `unread` for the reason and `untimedFrames` for a missing-timestamp count when available.
 
 The three thresholds were set on one clip. Five consecutive gaps establish a rate. More than 1% odd gaps indicate variation only when at least two are odd. A one-tick neighbour that never holds for five gaps can be rounding. The report reads packet presentation times, without using decoded frame times or assessing variation on the sound clock.

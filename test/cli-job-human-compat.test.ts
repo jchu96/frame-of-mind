@@ -8,6 +8,7 @@ import { expect, it, vi } from "vitest";
 import { runCli } from "../src/cli-contract.js";
 import { registerTranscribe } from "../src/commands/transcribe.js";
 import * as analyze from "../src/services/analyze.js";
+import * as filesApi from "../src/lib/files.js";
 
 // Fix the release stamp along with the clock and run ID so a future package
 // version bump does not change the base fixture's rendered bytes.
@@ -50,6 +51,12 @@ it("human analyze and transcribe write the versioned artifact bytes, output stre
     for (const [index, stream] of [process.stdout, process.stderr].entries()) {
       vi.spyOn(stream, "write").mockImplementation(chunk => { streams[index]!.push(String(chunk)); return true; });
     }
+    const fingerprint = "Reading the recording to fingerprint it: 7 bytes.\n";
+    const hash = filesApi.sha256File;
+    vi.spyOn(filesApi, "sha256File").mockImplementation(path => {
+      if (path === video) expect(streams[1]!.at(-1)).toBe(fingerprint);
+      return hash(path);
+    });
     process.exitCode = 0;
     await runCli(program, ["analyze", "--source", "none", "--video", video, "--output", join(root, "analysis"),
       "--model", model, "--no-calibrate", "--no-derived-transcript", "--no-screenshots"]);
@@ -79,7 +86,8 @@ it("human analyze and transcribe write the versioned artifact bytes, output stre
       }
       files[relative(root, path).split(sep).join("/")] = createHash("sha256").update(bytes).digest("hex");
     }
-    // The two new stderr receipts are additive to the original stream oracle.
+    expect(streams[1]!.filter(line => line === fingerprint)).toEqual([fingerprint, fingerprint]);
+    streams[1] = streams[1]!.filter(line => line !== fingerprint);
     expect(streams[1]!.filter(line => line.startsWith("retention:"))).toEqual(["retention: provider\n", "retention: run\n"]);
     streams[1] = streams[1]!.filter(line => !line.startsWith("retention:"));
     // The fixture's sound track is silent, so its transcript line is noted as quiet.

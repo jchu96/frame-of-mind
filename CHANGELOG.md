@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ### Fixed
 
+- Whole-file transcription can read the clock from picture packets and start cutting sound without decoding every frame. A varying-rate file, or any file whose packets cannot prove a clean grid, still goes through the picture decode. Transcription and analysis print the recording size and current step when fingerprinting or scanning timing, then repeat the line every 30 seconds.
+- Two kinds of recording can now report frames where they previously reported ticks. A damaged recording can have regular packets and a matching stated frame count even though the decoder would produce a different number of frames. The transcript now uses that stated count. A long recording can also prove its grid when the packet rows fit within the 32 MiB scan limit but the combined frame and packet rows exceeded it.
 - Adding or deleting a recording in local Studio no longer returns HTTP 500 when a job updates its media receipt at the same time.
 
 ## [0.6.13] - 2026-11-29

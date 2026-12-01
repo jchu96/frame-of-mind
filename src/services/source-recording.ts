@@ -8,7 +8,8 @@ import { audioGrid, recordingTracks, runRecordingTool, withAudioRange } from "./
 import { localRecording } from "./media-tools.js";
 import { readPacketTiming } from "./packet-timing.js";
 import type { FrameTiming } from "../domain/frame-timing.js";
-import { measureTiming, timingArguments } from "./media-probe.js";
+import { measurePacketGrid, measureTiming, timingArguments } from "./media-probe.js";
+import { withRecordingProgress } from "./recording-progress.js";
 import { decodeBudget } from "./range-scan.js";
 import { withVideoRange } from "./video-range.js";
 
@@ -65,12 +66,28 @@ export async function withSourceRecording<T>(path: string, options: SourceOption
       : withAudioRange(path, options, tell, signal, consume, beforeCut);
   }
   let clock: RangeClock;
-  if (tracks.video) {
+  const index = String(tracks.video?.index);
+  const scanPicture = (args: string[]) => runRecordingTool(source, "ffprobe", [...args, "fd:"], {signal, timeoutMs: decodeBudget(tracks.seconds)});
+  const packetGrid = tracks.video && needs === "audio" && await withRecordingProgress(tell, "packets", source.identity.size, async () => {
+    try {
+      const raw = await scanPicture(["-select_streams", index, "-show_entries",
+        "stream=r_frame_rate,avg_frame_rate,time_base,nb_frames:packet=pts,duration,flags", "-of", "compact"]);
+      return measurePacketGrid(raw);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (faultCode(error) === "CONFLICT") throw error;
+      // The optional scan can only establish a grid. Decode when it cannot.
+    }
+  });
+  if (packetGrid) {
+    clock = RangeClock.resolve({unit: "frames", rate: packetGrid.rate, length: BigInt(packetGrid.count)}, {});
+    clock.grid.frameTiming = packetGrid.frameTiming;
+  } else if (tracks.video) {
     let frameTicks: number[] = [];
     let frameTiming: FrameTiming = {varying: null, frames: null, unread: "unavailable"};
     try {
-      const scan = await readPacketTiming(() => runRecordingTool(source, "ffprobe",
-        [...timingArguments(String(tracks.video!.index), true), "fd:"], {signal, timeoutMs:decodeBudget(tracks.seconds)}), signal);
+      const decode = () => readPacketTiming(() => scanPicture(timingArguments(index, true)), signal);
+      const scan = needs === "video" ? await decode() : await withRecordingProgress(tell, "decode", source.identity.size, decode);
       frameTiming = scan.frameTiming;
       if (scan.error) throw scan.error;
       frameTicks = (scan.data?.frames ?? []).map(frame => frame.pts)
