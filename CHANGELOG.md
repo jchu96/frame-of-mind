@@ -13,7 +13,7 @@ A fix release for one error. **Through 0.6.14, every recipe file that `analyze -
 
 - **A refused recipe file says which field and why.** For `reason: "invalid-recipe-file"`, `error.details` gains:
   - `field`: where the first problem is. `file` for the file as a whole, otherwise a path such as `label`, `charter.exemplars[1].reason` or `searchQueries[0]`;
-  - `cause`: one of ten fixed words: `not-json`, `missing`, `wrong-type`, `too-long`, `too-short`, `too-many`, `too-few`, `not-allowed-value`, `unknown-field`, `invalid`;
+  - `cause`: one of ten fixed words: `not-json`, `missing`, `wrong-type`, `too-long`, `too-short`, `too-many`, `too-few`, `not-allowed-value`, `unknown-field`, `invalid`. `invalid` is every problem the other nine do not name: a segment definition id used twice, or a segment field that fits none of its kinds;
   - `limit` and `actual`, only with the four size causes: the limit that was passed and the count found, in characters for a text and in items for a list;
   - `otherIssues`: how many further problems the validator found in the same file.
 - **Nothing from the file is repeated.** `field` holds only names the tool's own schema declares and list positions. The name of an unknown field is not returned: `field` then names the object that holds it, or `file` at the top level. `actual` is a count, never the value. This holds in JSON and in text mode, also for a file that is not JSON.
@@ -39,9 +39,17 @@ A fix release for one error. **Through 0.6.14, every recipe file that `analyze -
 
 ### What was run live, and what was not
 
-- No engine request and no reading of an engine's reply changes in this release, so no live engine run was made for it.
-- Run by the release owner on the released 0.6.14 file, before the change: five made-up recipe files, all five answering the one identical error described above.
-- The new answers rest on the tests: one made-up file for each cause, one file with two problems, one valid file of each shape, and a marker word placed in values, in an unknown field's name and in the id, which must appear in no output.
+Run by the release owner on a build of the release candidate, with made-up recipe files and a made-up clip:
+
+- **Eleven refused files**, each with and without `--json`: a missing label; an instruction of 8,001 characters; an unknown field at the top level and one inside the charter; a file that is not JSON; an id that breaks its pattern; a search query of only spaces (`too-short`, 0 against a limit of 1); a file with two problems (the first named, `otherIssues` 1); a charter whose fields each fit but render past the limit (9,515 against 8,000); five allowed questions against a limit of four; a JSON list in place of an object. Each answered with the `field`, `cause` and counts described above, exit code 2, `reason`, `phase` and `sent` as before, and one sentence in text mode.
+- **The marker word.** A word placed in a value, in the file that is not JSON and as an unknown field's name appeared in none of the outputs. The released 0.6.14 printed it in two.
+- **A recipe file that does not exist** answered `NOT_FOUND`, exit code 20, as in 0.6.14.
+- **Two valid files**, one instruction recipe and one charter recipe: the dry run's output was byte for byte that of the released 0.6.14. One live analysis of each, with one engine, on 0.6.14 and on the candidate: both completed, with the same recipe digest in the manifest on both builds and the revision `content-addressed` on both.
+
+Not run live:
+
+- The causes `invalid` and `too-few`, and a text with characters outside the basic plane. These rest on the tests.
+- No engine request and no reading of an engine's reply changes in this release; the two live analyses above were made to compare the recipe digest, not an engine's answer.
 
 ## [0.6.14] - 2026-12-01
 
