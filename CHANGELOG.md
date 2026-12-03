@@ -5,9 +5,43 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.6.15] - 2026-12-03
+
+A fix release for one error. **Through 0.6.14, every recipe file that `analyze --recipe-file` refused got the same JSON error, whatever was wrong with it.** A missing label, an instruction one character too long, an unknown field, a file that was not JSON and an id that broke its pattern all answered `USAGE` with `reason: "invalid-recipe-file"` and nothing more, so a caller could not tell which one thing to fix. In text mode the tool printed the validator's whole list, about 40 lines for one missing field, and for a file that was not JSON a piece of the file's own text.
+
 ### Fixed
 
-- When `analyze --recipe-file` refuses a recipe, it identifies the first field to fix and explains why. Size errors include the measured length and the limit. Both text and JSON keep submitted values and unknown field names private.
+- **A refused recipe file says which field and why.** For `reason: "invalid-recipe-file"`, `error.details` gains:
+  - `field`: where the first problem is. `file` for the file as a whole, otherwise a path such as `label`, `charter.exemplars[1].reason` or `searchQueries[0]`;
+  - `cause`: one of ten fixed words: `not-json`, `missing`, `wrong-type`, `too-long`, `too-short`, `too-many`, `too-few`, `not-allowed-value`, `unknown-field`, `invalid`;
+  - `limit` and `actual`, only with the four size causes: the limit that was passed and the count found, in characters for a text and in items for a list;
+  - `otherIssues`: how many further problems the validator found in the same file.
+- **Nothing from the file is repeated.** `field` holds only names the tool's own schema declares and list positions. The name of an unknown field is not returned: `field` then names the object that holds it, or `file` at the top level. `actual` is a count, never the value. This holds in JSON and in text mode, also for a file that is not JSON.
+- **Which problem is first.** The validator's order, which follows the schema's order of fields and not the file's. It is the same for the same file every time. A file with a `charter` field is described as a charter recipe, any other as an instruction recipe; the two lists are no longer mixed.
+- **A charter that renders too long.** A charter recipe whose fields each fit but whose rendered instruction passes 8,000 characters answers `field: "charter"`, `cause: "too-long"`, `limit: 8000`, with `actual` the length of the longer of the two instructions it renders to. The recipe's id is no longer printed.
+- **Text mode prints one sentence** built from the same fields, for example `Recipe file is invalid: label is missing.` or `Recipe file is invalid: indexInstruction is too long (8001, limit 8000).`, in place of the validator's list.
+- **What does not change.** The same files are accepted and refused as before, and a file that loads gives the same recipe, digest and revision. `reason`, `phase`, `sent`, the code `USAGE`, the message and exit code 2 are unchanged. A recipe file that does not exist still answers `NOT_FOUND`. Contract version 1, additive: a reader that refuses unknown fields in `error.details` must allow the new ones.
+
+### Dependencies
+
+- `tar` is overridden to exactly 8.0.5. A batch of advisories published on 2026-12-02 covers every 7.x release, and the one package that asks for `tar` states a range that stops below 8. Two of that package's own commands (installing and packaging a prebuilt binary) do not work on `tar` 8; nothing in this repository's install, build, test or release paths runs them. `tar` is in the web workspace's build chain only and is not in the released file. The override is looked at again by 2026-12-31 and goes when that package admits `tar` 8.
+- No audit exception was added.
+
+### Tests
+
+- A stand-in tool that a test starts as its own process and that waits now ends by itself after 60 seconds. Before, a test run that died could leave such a process on the machine for good. Nothing in the tool changes.
+
+### Not covered
+
+- Only `--recipe-file` of `analyze`. Studio's own check of a custom recipe and every other usage error answer as before.
+- Only the first problem is described; `otherIssues` gives the number of the rest, not what they are.
+- For a text that holds characters outside the basic plane (many emoji), `actual` counts UTF-16 units while the limit is compared in code points, so `actual` can be higher than the count that was compared. It is never on the wrong side of the limit. For a text the tool trims (`searchQueries` items) `actual` is the trimmed length.
+
+### What was run live, and what was not
+
+- No engine request and no reading of an engine's reply changes in this release, so no live engine run was made for it.
+- Run by the release owner on the released 0.6.14 file, before the change: five made-up recipe files, all five answering the one identical error described above.
+- The new answers rest on the tests: one made-up file for each cause, one file with two problems, one valid file of each shape, and a marker word placed in values, in an unknown field's name and in the id, which must appear in no output.
 
 ## [0.6.14] - 2026-12-01
 
