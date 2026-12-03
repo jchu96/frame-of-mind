@@ -46,10 +46,13 @@ Run by the release owner on a build of the release candidate, with made-up recip
 - **A recipe file that does not exist** answered `NOT_FOUND`, exit code 20, as in 0.6.14.
 - **Two valid files**, one instruction recipe and one charter recipe: the dry run's output was byte for byte that of the released 0.6.14. One live analysis of each, with one engine, on 0.6.14 and on the candidate: both completed, with the same recipe digest in the manifest on both builds and the revision `content-addressed` on both.
 
+- **A text with characters outside the basic plane.** A label of 101 emoji was refused as `too-long`, with `actual` 202 against a limit of 100. Labels of 100 and of 51 emoji were accepted, as on 0.6.14. No test holds such a text.
+
 Not run live:
 
-- The causes `invalid` and `too-few`, and a text with characters outside the basic plane. These rest on the tests.
-- No engine request and no reading of an engine's reply changes in this release; the two live analyses above were made to compare the recipe digest, not an engine's answer.
+- The causes `invalid` and `too-few`. These rest on the tests.
+
+No engine request and no reading of an engine's reply changes in this release.
 
 ## [0.6.14] - 2026-12-01
 
