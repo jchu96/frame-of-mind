@@ -350,6 +350,29 @@ frameofmind analyze "<meeting-id>" \
 
 Unknown/missing fields fail validation.
 
+### Invalid recipe files
+
+When `analyze --recipe-file` returns `invalid-recipe-file`, `error.details.field` locates the first problem in schema order and `cause` says what to fix. A file with a `charter` field uses the charter shape for this report. All other files use the instruction shape. `otherIssues` counts the additional problems in that shape.
+
+`field` never contains text from the file, only names the schema declares and list positions, such as `charter.exemplars[1].reason`. The path `file` means the whole input. For `unknown-field`, the path identifies the object containing the unknown name.
+
+| `cause` | What to fix |
+| --- | --- |
+| `not-json` | Supply valid JSON. |
+| `missing` | Add the required field. |
+| `wrong-type` | Use the expected JSON type. The recipe itself must be an object. |
+| `too-long` | Shorten the text. |
+| `too-short` | Supply text of at least the minimum length. |
+| `too-many` | Remove items from the list. |
+| `too-few` | Add items to the list. |
+| `not-allowed-value` | Use an allowed value or match the required format. |
+| `unknown-field` | Remove or correct an unknown property in the indicated object. |
+| `invalid` | Correct another schema violation, such as a duplicate segment definition ID. |
+
+Only the four size causes include `limit` and `actual`, measured in characters for text and items for lists. For text the tool trims, `actual` is the trimmed length. When `field` is `charter` and `cause` is `too-long`, `actual` measures the longer of the two instructions the charter renders, and `limit` is 8,000 characters.
+
+In text mode the CLI prints the same first problem in one sentence, for example `Recipe file is invalid: indexInstruction is too long (8001, limit 8000).`
+
 ## Charter recipe format
 
 A recipe may replace the two instruction strings with a structured charter

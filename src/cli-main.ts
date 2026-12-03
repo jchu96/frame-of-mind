@@ -56,6 +56,7 @@ import {
   loadRecipe,
   withAnalysisDepth,
 } from "./recipes/index.js";
+import { RecipeFileError } from "./recipes/recipe-file-error.js";
 
 import { defaultOutputRoot } from "./lib/paths.js";
 import { registerSession } from "./commands/session.js";
@@ -716,7 +717,12 @@ function parseQueueWait(text: string) {
 async function readAnalyzeRecipe(flags:AnalyzeCliFlags) {
   return withAnalysisDepth(
     await loadRecipe(flags.recipe, flags.recipeFile).catch(error => {
-      if (error instanceof Error && !("code" in error)) throw new UsageError("invalid-recipe-file", error.message);
+      if (error instanceof Error && !("code" in error)) {
+        if (!flags.recipeFile) throw new UsageError("invalid-recipe-file", error.message);
+        const failure = error instanceof RecipeFileError ? error
+          : new RecipeFileError({ field: "file", cause: "invalid", otherIssues: 0 });
+        throw new UsageError("invalid-recipe-file", failure.message, failure.details);
+      }
       throw error;
     }),
     parseChoice(analysisDepthSchema, flags.depth, "invalid-depth"),
