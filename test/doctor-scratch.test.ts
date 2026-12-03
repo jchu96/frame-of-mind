@@ -33,7 +33,7 @@ it("D01 keeps a same-named user folder without a marker", async () => {
 
 it("D02 keeps a marked folder while its creator is live", async () => {
   const child = spawn("bun", ["--no-env-file", "-e",
-    'import {createScratch} from "./src/adapters/scratch.ts"; console.log(await createScratch("screenshots", process.argv[1])); setInterval(() => {}, 60000);', scan],
+    'import {createScratch} from "./src/adapters/scratch.ts"; console.log(await createScratch("screenshots", process.argv[1])); setTimeout(() => process.exit(0), 60_000);', scan],
     {env: childEnvironment("media"), stdio: ["ignore", "pipe", "ignore"]});
   const exited = once(child, "exit");
   const lines = createInterface({input: child.stdout});

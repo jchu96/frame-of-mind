@@ -31,7 +31,7 @@ if ([...args, ...Object.values(process.env)].some(value => value.includes("synth
   fs.writeFileSync(${JSON.stringify(join(root, "ready"))}, "");
   process.exit(23);
 }
-if (args.includes('--wait')) { fs.writeFileSync(${JSON.stringify(join(root, "ready"))}, ''); setInterval(() => {}, 1000); }
+if (args.includes('--wait')) { fs.writeFileSync(${JSON.stringify(join(root, "ready"))}, ''); setTimeout(() => process.exit(0), 60_000); }
 else if (process.argv[1].endsWith('ffprobe')) console.log(args.includes('format=duration') ? '2' : JSON.stringify({ streams: [{r_frame_rate:'1/1',avg_frame_rate:'1/1',time_base:'1/1'}], frames: [{pts:0,duration:1},{pts:1,duration:1}] }));
 else if (args.includes('tee')) { process.stderr.write('#tb 0: 1/8000\\n0, 0, 0, 80, 160, 0x00000000\\n'); process.stdout.write(Buffer.alloc(160)); }
 else if (process.argv[1].endsWith('ffmpeg')) fs.writeFileSync(args.at(-1), 'synthetic-output');

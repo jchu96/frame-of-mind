@@ -59,7 +59,7 @@ it.each(["missing", "timeout", "abort"])("cleans staging and retains prior outpu
     await writeFile(staged, "partial");
     const timer = kind === "abort" ? setTimeout(() => controller.abort(), 100) : undefined;
     try {
-      await runMediaTool(kind === "missing" ? join(root, "absent") : process.execPath, ["-e", "setInterval(()=>{},1000)"],
+      await runMediaTool(kind === "missing" ? join(root, "absent") : process.execPath, ["-e", "setTimeout(() => process.exit(0), 60_000)"],
         { signal: controller.signal, timeoutMs: kind === "timeout" ? 100 : 2000 });
     } finally { clearTimeout(timer); }
   })).rejects.toThrow();
