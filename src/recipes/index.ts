@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import type { AnalysisRecipe, BuiltInRecipeId, RecipeCharter } from "../domain/types.js";
 import { sha256Utf8 } from "../domain/integrity.js";
+import { RecipeFileError, recipeSchemaError } from "./recipe-file-error.js";
 
 const instructionRecipeSchema = z.object({
   engines: recipeRolesSchema.optional(),
@@ -114,13 +115,9 @@ function compileCharterRecipe(
 ): AnalysisRecipe {
   const indexInstruction = renderCharterInstruction(parsed.charter, "index");
   const interrogationInstruction = renderCharterInstruction(parsed.charter, "interrogation");
-  if (
-    indexInstruction.length > MAX_INSTRUCTION_LENGTH
-    || interrogationInstruction.length > MAX_INSTRUCTION_LENGTH
-  ) {
-    throw new Error(
-      `Recipe '${parsed.id}' renders past the ${MAX_INSTRUCTION_LENGTH}-character instruction limit; shorten its charter slots.`,
-    );
+  const actual = Math.max(indexInstruction.length, interrogationInstruction.length);
+  if (actual > MAX_INSTRUCTION_LENGTH) {
+    throw new RecipeFileError({ field: "charter", cause: "too-long", limit: MAX_INSTRUCTION_LENGTH, actual, otherIssues: 0 });
   }
   return {
     id: parsed.id,
@@ -351,6 +348,24 @@ export function digestRecipe(recipe: AnalysisRecipe): Promise<string> {
   return sha256Utf8(canonical);
 }
 
+function parseRecipeFile(text: string) {
+  let input: unknown;
+  try {
+    input = JSON.parse(text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new RecipeFileError({ field: "file", cause: "not-json", otherIssues: 0 });
+  }
+  const parsed = recipeFileSchema.safeParse(input);
+  if (parsed.success) return parsed.data;
+
+  // The union decides acceptance. Diagnose only the shape the caller selected.
+  const shape = input !== null && typeof input === "object" && Object.hasOwn(input, "charter")
+    ? charterRecipeSchema : instructionRecipeSchema;
+  const diagnosis = shape.safeParse(input);
+  throw recipeSchemaError(input, diagnosis.error?.issues ?? parsed.error.issues);
+}
+
 export async function loadRecipe(id: string, recipeFile?: string): Promise<{
   recipe: AnalysisRecipe;
   custom: boolean;
@@ -359,9 +374,7 @@ export async function loadRecipe(id: string, recipeFile?: string): Promise<{
 }> {
   let recipe: AnalysisRecipe;
   if (recipeFile) {
-    const parsed = recipeFileSchema.parse(
-      JSON.parse(await readFile(resolve(recipeFile), "utf8")),
-    );
+    const parsed = parseRecipeFile(await readFile(resolve(recipeFile), "utf8"));
     recipe = "charter" in parsed ? compileCharterRecipe(parsed) : parsed;
   } else {
     recipe = builtInRecipe(id);

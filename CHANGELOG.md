@@ -5,6 +5,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- When `analyze --recipe-file` refuses a recipe, it identifies the first field to fix and explains why. Size errors include the measured length and the limit. Both text and JSON keep submitted values and unknown field names private.
+
 ## [0.6.14] - 2026-12-01
 
 A fix release for transcripts of large recordings. **Through 0.6.13, a transcript of a recording with a picture decoded every picture frame, in silence, before it cut any sound.** It did so to prove the picture's frame grid, which a transcript does not need. On a made-up 12.6 GB, 20.5-minute file that was more than three minutes with nothing on stderr; the fingerprint before it was also silent. A sound-only copy of the same recording started at once.
