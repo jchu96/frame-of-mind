@@ -7,9 +7,13 @@ import type { AnalysisRecipe, BuiltInRecipeId, RecipeCharter } from "../domain/t
 import { sha256Utf8 } from "../domain/integrity.js";
 import { RecipeFileError, recipeSchemaError } from "./recipe-file-error.js";
 
+const trimmedTextLists = {
+  searchQueries: z.array(z.string().trim().min(1).max(2000)).min(1).optional(),
+};
+
 const instructionRecipeSchema = z.object({
   engines: recipeRolesSchema.optional(),
-  searchQueries:z.array(z.string().trim().min(1).max(2000)).min(1).optional(),
+  ...trimmedTextLists,
   twelveLabsSegments: segmentDefinitions.optional(),
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,63}$/),
   label: z.string().min(1).max(100),
@@ -41,7 +45,7 @@ const charterSchema = z.object({
 
 const charterRecipeSchema = z.object({
   engines: recipeRolesSchema.optional(),
-  searchQueries:z.array(z.string().trim().min(1).max(2000)).min(1).optional(),
+  ...trimmedTextLists,
   twelveLabsSegments: segmentDefinitions.optional(),
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,63}$/),
   label: z.string().min(1).max(100),
@@ -363,7 +367,7 @@ function parseRecipeFile(text: string) {
   const shape = input !== null && typeof input === "object" && Object.hasOwn(input, "charter")
     ? charterRecipeSchema : instructionRecipeSchema;
   const diagnosis = shape.safeParse(input);
-  throw recipeSchemaError(input, diagnosis.error?.issues ?? parsed.error.issues);
+  throw recipeSchemaError(input, diagnosis.error?.issues ?? parsed.error.issues, trimmedTextLists);
 }
 
 export async function loadRecipe(id: string, recipeFile?: string): Promise<{

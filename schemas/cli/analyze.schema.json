@@ -112,7 +112,7 @@
               "if": {"required":["cause"],"properties":{"cause":{"enum":["too-long","too-short","too-many","too-few"]}}},
               "then": {"required":["limit","actual"],"properties":{
                 "limit": {"type":"integer","minimum":0},
-                "actual": {"type":"integer","minimum":0,"description":"Characters or list items found. For charter this counts the longer rendered instruction."}
+                "actual": {"type":"integer","minimum":0,"description":"Characters or list items found. For text the tool trims, this is the trimmed length. For charter this counts the longer rendered instruction."}
               }},
               "else": {"properties":{"limit":false,"actual":false}}
             }

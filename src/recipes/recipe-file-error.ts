@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 
 const explanations = {
   "not-json": "is not JSON",
@@ -25,7 +25,7 @@ export class RecipeFileError extends Error {
   }
 }
 
-function problem(issue: z.core.$ZodIssue, value: unknown): Problem {
+function problem(issue: z.core.$ZodIssue, value: unknown, trimmedTextLists: z.ZodRawShape): Problem {
   if (value === undefined) return { cause: "missing" };
   switch (issue.code) {
     case "invalid_type": return { cause: "wrong-type" };
@@ -36,14 +36,20 @@ function problem(issue: z.core.$ZodIssue, value: unknown): Problem {
     case "too_small": {
       const over = issue.code === "too_big";
       const limit = Number(over ? issue.maximum : issue.minimum);
-      if (typeof value === "string") return { cause: over ? "too-long" : "too-short", limit, actual: value.length };
+      if (typeof value === "string") {
+        const [list, index] = issue.path;
+        const trimmedItem = typeof list === "string" && Object.hasOwn(trimmedTextLists, list)
+          && typeof index === "number" && issue.path.length === 2;
+        const actual = trimmedItem ? z.util.codePointLength(value.trim()) : value.length;
+        return { cause: over ? "too-long" : "too-short", limit, actual };
+      }
       if (Array.isArray(value)) return { cause: over ? "too-many" : "too-few", limit, actual: value.length };
     }
   }
   return { cause: "invalid" };
 }
 
-export function recipeSchemaError(input: unknown, issues: z.core.$ZodIssue[]): RecipeFileError {
+export function recipeSchemaError(input: unknown, issues: z.core.$ZodIssue[], trimmedTextLists: z.ZodRawShape): RecipeFileError {
   const first = issues[0]!;
   let field = "";
   let value = input;
@@ -55,5 +61,5 @@ export function recipeSchemaError(input: unknown, issues: z.core.$ZodIssue[]): R
     value = value !== null && typeof value === "object" && Object.hasOwn(value, part)
       ? (value as Record<PropertyKey, unknown>)[part] : undefined;
   }
-  return new RecipeFileError({ field: field || "file", otherIssues: issues.length - 1, ...problem(first, value) });
+  return new RecipeFileError({ field: field || "file", otherIssues: issues.length - 1, ...problem(first, value, trimmedTextLists) });
 }

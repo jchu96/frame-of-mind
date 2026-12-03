@@ -369,7 +369,7 @@ When `analyze --recipe-file` returns `invalid-recipe-file`, `error.details.field
 | `unknown-field` | Remove or correct an unknown property in the indicated object. |
 | `invalid` | Correct another schema violation, such as a duplicate segment definition ID. |
 
-Only the four size causes include `limit` and `actual`, measured in characters for text and items for lists. When `field` is `charter` and `cause` is `too-long`, `actual` measures the longer of the two instructions the charter renders, and `limit` is 8,000 characters.
+Only the four size causes include `limit` and `actual`, measured in characters for text and items for lists. For text the tool trims, `actual` is the trimmed length. When `field` is `charter` and `cause` is `too-long`, `actual` measures the longer of the two instructions the charter renders, and `limit` is 8,000 characters.
 
 In text mode the CLI prints the same first problem in one sentence, for example `Recipe file is invalid: indexInstruction is too long (8001, limit 8000).`
 
