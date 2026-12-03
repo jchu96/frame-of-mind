@@ -115,6 +115,7 @@ Model changes require:
 - run the full check suite.
 
 Provider SDK updates require OAuth, tool discovery, schema, and cleanup tests.
+- 2026-12-02 — The root override pins `tar` to `8.0.5` because the December 2 advisory batch affects every 7.x release. Remove the override when `node-pre-gyp` widens its `^7.4.0` range to admit tar 8. Review by: 2026-12-31 (protects: tooling)
 
 ## Schema compatibility
 
