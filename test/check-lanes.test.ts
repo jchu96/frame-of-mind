@@ -162,7 +162,7 @@ describe("check lanes", () => {
   test("terminates only its detached step group at the hard timeout", async () => {
     const unrelated = spawn(process.execPath, [
       "-e",
-      "setInterval(() => {}, 1000)",
+      "setTimeout(() => process.exit(0), 60_000)",
     ], {
       detached: true,
       stdio: "ignore",
@@ -172,7 +172,7 @@ describe("check lanes", () => {
       const result = await runTimedProcess([
         "bun",
         "-e",
-        "setInterval(() => {}, 1000)",
+        "setTimeout(() => process.exit(0), 60_000)",
       ], {
         cwd: process.cwd(),
         env: process.env,

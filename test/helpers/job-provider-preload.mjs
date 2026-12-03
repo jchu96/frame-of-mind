@@ -12,5 +12,5 @@ globalThis.fetch = async (input, init) => {
     return Response.json({file: {name: "files/fixture", uri: origin + "/v1beta/files/fixture", state: "ACTIVE"}});
   }
   process.stderr.write("fixture generation pending\n");
-  return new Promise(() => { setInterval(() => {}, 60_000); });
+  return new Promise(() => { setTimeout(() => process.exit(0), 60_000); });
 };
