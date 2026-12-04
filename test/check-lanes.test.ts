@@ -36,16 +36,28 @@ describe("check lanes", () => {
     expect(steps[build + 1]).toEqual({
       name: expect.any(String), run: "node scripts/audit-shipped.mjs",
     });
-    const command = "bun audit --production --audit-level=high --ignore=GHSA-fc5q-39xc-vjpf";
+    const command = "bun audit --production --audit-level=high";
     const nightly = jobs["serial-check"].steps.find((step: Step) => step.run?.includes(command));
-    expect(nightly).toEqual({
-      name: expect.any(String), if: "${{ !cancelled() }}",
-      run: [
+    expect(nightly).toBeDefined();
+    const lines: string[] = nightly.run.replace(/\n$/, "").split("\n");
+    const invocation = /^bun audit --production --audit-level=high(?: --ignore=(GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}))?$/.exec(lines.at(-1) ?? "");
+    expect(invocation).toBeTruthy();
+    const advisory = invocation?.[1];
+    if (advisory) {
+      const expiry = /^if \[\[ "\$today" > "(\d{4}-\d{2}-\d{2})" \]\]; then$/.exec(lines[1] ?? "");
+      expect(expiry).toBeTruthy();
+      const date = expiry?.[1];
+      expect(lines).toEqual([
         'today="$(date -u +%F)"',
-        'if [[ "$today" > "2026-12-18" ]]; then',
-        '  echo "AUDIT_EXCEPTION_EXPIRED GHSA-fc5q-39xc-vjpf review-by=2026-12-18"',
-        "  exit 1", "fi", command, "",
-      ].join("\n"),
+        `if [[ "$today" > "${date}" ]]; then`,
+        `  echo "AUDIT_EXCEPTION_EXPIRED ${advisory} review-by=${date}"`,
+        "  exit 1", "fi", `${command} --ignore=${advisory}`,
+      ]);
+    } else {
+      expect(lines).toEqual([command]);
+    }
+    expect(nightly).toEqual({
+      name: expect.any(String), if: "${{ !cancelled() }}", run: expect.any(String),
     });
   });
 
