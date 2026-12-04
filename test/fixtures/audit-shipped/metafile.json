@@ -1,0 +1,11 @@
+{
+  "outputs": {
+    "./frameofmind.mjs": {
+      "inputs": {
+        "node_modules/commander/index.js": { "bytesInOutput": 9 },
+        "node_modules/dotenv/lib/main.js": { "bytesInOutput": 7 },
+        "node_modules/zod/index.js": { "bytesInOutput": 0 }
+      }
+    }
+  }
+}

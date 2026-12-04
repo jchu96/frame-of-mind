@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,29 @@ afterEach(() => {
 });
 
 describe("check lanes", () => {
+  test("audit-steps-in-workflow", () => {
+    const yaml = 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(".github/workflows/ci.yml").text()).jobs))';
+    const jobs = JSON.parse(execFileSync("bun", ["--no-env-file", "-e", yaml], { encoding: "utf8" }));
+    type Step = { name?: string; run?: string };
+    const steps: Step[] = jobs.check.steps;
+    const build = steps.findIndex(step => step.name === "Build and smoke-test the standalone CLI");
+    expect(build).toBeGreaterThanOrEqual(0);
+    expect(steps[build + 1]).toEqual({
+      name: expect.any(String), run: "node scripts/audit-shipped.mjs",
+    });
+    const command = "bun audit --production --audit-level=high --ignore=GHSA-fc5q-39xc-vjpf";
+    const nightly = jobs["serial-check"].steps.find((step: Step) => step.run?.includes(command));
+    expect(nightly).toEqual({
+      name: expect.any(String), if: "${{ !cancelled() }}",
+      run: [
+        'today="$(date -u +%F)"',
+        'if [[ "$today" > "2026-12-18" ]]; then',
+        '  echo "AUDIT_EXCEPTION_EXPIRED GHSA-fc5q-39xc-vjpf review-by=2026-12-18"',
+        "  exit 1", "fi", command, "",
+      ].join("\n"),
+    });
+  });
+
   test("cover exactly the same logical steps as serial check", async () => {
     const packageJson = JSON.parse(await readFile("package.json", "utf8")) as {
       scripts: Record<string, string>;
