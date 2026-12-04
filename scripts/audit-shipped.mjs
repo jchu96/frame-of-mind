@@ -32,7 +32,7 @@ function audit(names) {
   });
   if (result.error || result.signal) throw new Error("command");
   const reply = JSON.parse(result.stdout);
-  if (!reply || typeof reply !== "object" || Array.isArray(reply) || !Object.keys(reply).length) {
+  if (!reply || typeof reply !== "object" || Array.isArray(reply)) {
     throw new Error("reply");
   }
 

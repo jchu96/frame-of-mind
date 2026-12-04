@@ -65,7 +65,7 @@ test("empty-set-is-red", () => {
 });
 
 test("unreadable-reply-is-red", () => {
-  for (const reply of ["", "not json", "[]", "{}", "null", { outside: {} },
+  for (const reply of ["", "not json", "[]", "null", { outside: {} },
     { outside: [{ id: 1 }] }, { outside: [{ severity: 3 }] }]) {
     expectUnknown(run(reply));
   }
@@ -89,6 +89,14 @@ test("unbundled-high-is-green", () => {
   const result = run({ outside: [entry("high")] });
   expect(result.code, result.stderr).toBe(0);
   expect(result.lines).toEqual(["AUDIT_SHIPPED packages=1 advisories=0 status=PASS"]);
+});
+
+test("clean-reply-is-green", () => {
+  for (const reply of [{}, { [name]: [] }]) {
+    const result = run(reply, 0);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.lines).toEqual(["AUDIT_SHIPPED packages=1 advisories=0 status=PASS"]);
+  }
 });
 
 test("bundled-moderate-is-green", () => {
