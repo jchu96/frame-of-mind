@@ -88,11 +88,11 @@ hosted lane:
 
 | Job | Status | Budget | Command and ownership |
 |---|---|---:|---|
-| `check` | required | 15 minutes | `bun run check:pr --base origin/<base>` with fast and local lanes; production audit follows |
+| `check` | required | 15 minutes | `bun run check:pr --base origin/<base>` runs the fast and local lanes. After the standalone build, the audit checks packages in the released CLI file for high or critical advisories. |
 | `auth-contract` | required | 15 minutes | `bun run check:auth-contract`; built Worker, ephemeral local D1, and synthetic GitHub OAuth prove the minimum Better Auth authorization boundary without secrets |
 | `browser-e2e` | required | 15 minutes | independently installs Chromium and runs the synthetic Studio browser suite |
 | `fresh-clone` (Ubuntu, macOS, Windows) | required | 15 minutes each | frozen Ubuntu/macOS fresh builds plus the Windows install-only contract |
-| `serial-check` | nightly/manual | 120 minutes | default gate, then the whole hosted lane even if the default gate failed; cancellation stops both |
+| `serial-check` | nightly/manual | 120 minutes | The default gate runs first. The whole hosted lane and the full production audit each run even if an earlier step failed, unless the job was cancelled. |
 
 The `check` job runs fast and local lanes, like the local default gate.
 `auth-contract` separately requires the hosted
@@ -116,7 +116,8 @@ the lane runner, not Playwright retries. The required `browser-e2e` job runs
 `test:e2e:ci`, whose own `--fail-on-flaky-tests` flag fails on a flaky test.
 
 When CI is red, start with the owning job. A `check` failure belongs to hygiene,
-types, unit tests, local builds/contracts, or the production audit. An
+types, unit tests, local builds/contracts, or the audit of packages in the released CLI.
+The release owner reads a red nightly production audit and decides the fix the same day. An
 `auth-contract` failure belongs to the built Better Auth/D1 identity,
 membership, principal-isolation, or revocation boundary; it is not repaired by
 adding a CI secret. A hosted-step failure in nightly/manual
