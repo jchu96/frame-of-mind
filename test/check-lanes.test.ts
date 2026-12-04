@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,41 @@ afterEach(() => {
 });
 
 describe("check lanes", () => {
+  test("audit-steps-in-workflow", () => {
+    const yaml = 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(".github/workflows/ci.yml").text()).jobs))';
+    const jobs = JSON.parse(execFileSync("bun", ["--no-env-file", "-e", yaml], { encoding: "utf8" }));
+    type Step = { name?: string; run?: string };
+    const steps: Step[] = jobs.check.steps;
+    const build = steps.findIndex(step => step.name === "Build and smoke-test the standalone CLI");
+    expect(build).toBeGreaterThanOrEqual(0);
+    expect(steps[build + 1]).toEqual({
+      name: expect.any(String), run: "node scripts/audit-shipped.mjs",
+    });
+    const command = "bun audit --production --audit-level=high";
+    const nightly = jobs["serial-check"].steps.find((step: Step) => step.run?.includes(command));
+    expect(nightly).toBeDefined();
+    const lines: string[] = nightly.run.replace(/\n$/, "").split("\n");
+    const invocation = /^bun audit --production --audit-level=high(?: --ignore=(GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}))?$/.exec(lines.at(-1) ?? "");
+    expect(invocation).toBeTruthy();
+    const advisory = invocation?.[1];
+    if (advisory) {
+      const expiry = /^if \[\[ "\$today" > "(\d{4}-\d{2}-\d{2})" \]\]; then$/.exec(lines[1] ?? "");
+      expect(expiry).toBeTruthy();
+      const date = expiry?.[1];
+      expect(lines).toEqual([
+        'today="$(date -u +%F)"',
+        `if [[ "$today" > "${date}" ]]; then`,
+        `  echo "AUDIT_EXCEPTION_EXPIRED ${advisory} review-by=${date}"`,
+        "  exit 1", "fi", `${command} --ignore=${advisory}`,
+      ]);
+    } else {
+      expect(lines).toEqual([command]);
+    }
+    expect(nightly).toEqual({
+      name: expect.any(String), if: "${{ !cancelled() }}", run: expect.any(String),
+    });
+  });
+
   test("cover exactly the same logical steps as serial check", async () => {
     const packageJson = JSON.parse(await readFile("package.json", "utf8")) as {
       scripts: Record<string, string>;

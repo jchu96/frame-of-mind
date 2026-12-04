@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 
-type Step = { uses?: string; with?: Record<string, unknown>; run?: string };
+type Step = { uses?: string; with?: Record<string, unknown> };
 type Workflow = { jobs?: Record<string, { steps?: Step[] }> };
 
 const trackedPaths = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
@@ -51,15 +51,4 @@ test("Bun versions in workflows and current documentation agree with packageMana
     }
   }
   expect(violations, violations.join("\n")).toEqual([]);
-});
-
-test("CI check retains the high-severity production audit", async () => {
-  const workflow = Bun.YAML.parse(await readFile(".github/workflows/ci.yml", "utf8")) as Workflow;
-  const commands = (workflow.jobs?.check?.steps ?? []).flatMap((step) =>
-    (step.run ?? "").split(/\r?\n/).map((line) => line.trim()),
-  );
-  expect(commands, "CI check must run bun audit --production --audit-level=high")
-    .toContainEqual(expect.stringMatching(
-      /^bun audit --production --audit-level=high(?: --ignore=GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})?$/,
-    ));
 });

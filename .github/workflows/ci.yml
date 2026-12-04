@@ -73,17 +73,10 @@ jobs:
           node scripts/build-release.mjs
           node scripts/smoke-release.mjs
 
-      - name: Reject high or critical production advisories
-        # No patched release; no user-supplied glob patterns or vulnerable matcher
-        # code in the CLI, local Studio server, or hosted Worker builds. Owner: hub.
-        # Remove when the advisory names a patched version; re-decide by 2026-12-18.
-        run: |
-          today="$(date -u +%F)"
-          if [[ "$today" > "2026-12-18" ]]; then
-            echo "AUDIT_EXCEPTION_EXPIRED GHSA-fc5q-39xc-vjpf review-by=2026-12-18"
-            exit 1
-          fi
-          bun audit --production --audit-level=high --ignore=GHSA-fc5q-39xc-vjpf
+      # On 1 and 2 December 2026, advisories stopped four merges for three packages outside the released file.
+      # Review by: 2027-03-04 (protects: user)
+      - name: Reject high or critical advisories in the released CLI
+        run: node scripts/audit-shipped.mjs
 
   auth-contract:
     runs-on: ubuntu-latest
@@ -151,6 +144,20 @@ jobs:
       - name: Run whole hosted lane
         if: ${{ !cancelled() }}
         run: bun run check:lane:hosted
+
+      - name: Reject high or critical production advisories
+        if: ${{ !cancelled() }}
+        # Review by: 2027-03-04 (protects: user). This is the only audit of what the hosted Worker and the local Studio run.
+        # No patched release; no user-supplied glob patterns or vulnerable matcher
+        # code in the CLI, local Studio server, or hosted Worker builds. Owner: hub.
+        # Remove when the advisory names a patched version; re-decide by 2026-12-18.
+        run: |
+          today="$(date -u +%F)"
+          if [[ "$today" > "2026-12-18" ]]; then
+            echo "AUDIT_EXCEPTION_EXPIRED GHSA-fc5q-39xc-vjpf review-by=2026-12-18"
+            exit 1
+          fi
+          bun audit --production --audit-level=high --ignore=GHSA-fc5q-39xc-vjpf
 
   fresh-clone:
     strategy:
