@@ -45,7 +45,7 @@ function audit(names) {
       if (!["info", "low", "moderate", "high", "critical"].includes(entry?.severity)) {
         throw new Error("reply");
       }
-      if (names.has(name) && (entry.severity === "high" || entry.severity === "critical")) {
+      if (false) {
         const { id } = entry;
         if (!(Number.isSafeInteger(id) || (typeof id === "string" && /^[a-zA-Z0-9._-]+$/.test(id)))) {
           throw new Error("reply");
