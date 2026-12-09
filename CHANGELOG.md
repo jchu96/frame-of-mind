@@ -5,6 +5,47 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.6.16] - 2026-12-09
+
+A release for one question: **what did a run cost?** Through 0.6.15 a run folder held each pass's token counts summed (`tokenUsage`) and the JSON reply a grand total (`tokens`), but not the requests behind them. A resend after a provider status, a resend after no reply and a repair of a reply that did not validate were folded into one figure; the transcript and calibration requests had no record of their own; a failed run recorded no usage at all; and the second engine's token counts were not read.
+
+### Added
+
+- **`usageCalls`, every request the tool sent to a provider's model, once each, in send order.** An optional list in `manifest.json` and in `failure-manifest.json`, at most 16,384 entries. Each entry has:
+  - `call` and `attempt` (whole numbers from 1): which logical call the request belongs to and which send of that call it was. Retries are the entries with `attempt` above 1; there is no separate counter;
+  - `resendReason` (absent on attempt 1): `status` (the provider answered 429 or a 5xx), `no-reply`, or `repair` (the reply did not validate and was asked again);
+  - `pass` (`transcript`, `index`, `detail`, `calibration` or `other`, the same words as `tokenUsage`), `engine`, `model`, `utc` (when it was sent);
+  - `durationMs`: whole milliseconds from the send to the end of the reply or to the failure, by the tool's own clock;
+  - `result`: `reply` (the provider returned a completed answer, whether or not the tool could use it), `refused` (the provider answered with an error status, then `status` holds it, or the second engine's task ended failed or cancelled) or `no-reply` (the tool read no answer, including a request still open when the manifest was written);
+  - `candidateId` on a `detail` request: the candidate it graded;
+  - `usage`, only when the provider stated valid counts: `promptTokens`, `outputTokens`, `totalTokens` computed as `tokenUsage` computes them, and, each only when the provider stated it, `cachedTokens`, `thoughtsTokens` and `promptByKind` (the provider's own split of the input into `picture`, `sound` and `text`).
+- **A failed run reports what it spent.** `failure-manifest.json` now carries `tokenUsage` and `usageCalls` for everything sent before the failure, and the JSON error document of `analyze` and `transcribe` carries `tokens` in its details when anything was measured. Codes and exits are unchanged.
+- **The replies.** `analyze --json` gains `tokenUsage` (per pass) beside `tokens`; the list stays in the run folder the reply names. `transcribe --json`, which writes no manifest, carries `usageCalls`. The `shoot` reply is unchanged; each recording's run folder carries its own list.
+- **A cancelled run** that writes no run folder prints one line on stderr with the measured total: `tokens: {"promptTokens":P,"outputTokens":O,"totalTokens":T}`, and nothing when nothing was measured.
+- **The second engine's counts.** Its analyze requests are listed with engine, model, attempt and result, and with `usage` only when its reply states both the input and the output count. They are not added to `tokenUsage`, which stays the first engine's.
+- **Jobs.** A run started as a job now writes `tokenUsage` and `usageCalls` like a CLI run. A request the job's own grant stops before it leaves is not listed.
+
+### Not changed
+
+- `tokenUsage`, `tokens` and `engineCalls` keep their names, shapes and values. No new request is sent to any provider, and no count-tokens request. The tool computes no money.
+- Nothing in an entry comes from the recording, the transcript, a prompt or a reply's text.
+- Manifest schema versions are unchanged: every new field is optional. Contract version 1, additive: a reader that refuses unknown fields must allow `usageCalls`, `tokenUsage` in a failure manifest, `tokenUsage` in the `analyze` reply, and `tokens` in error details.
+
+### Not covered
+
+- Second-engine library search, status polls, uploads, indexing and storage are not in the list; the `search` receipt and the library receipts record them.
+- The standalone `calibrate` command and Studio's reply are unchanged.
+- Prices, and an estimate before a run.
+
+### Checks
+
+- The blocking audit of a pull request now covers only the packages inside the released CLI file, by name, and fails when it cannot tell; the full production audit runs in the nightly check. Nothing a user receives changes.
+
+### What was run live, and what was not
+
+- Run by the release owner on the pull request's head, on one made-up 29-second clip: a first-engine analyze (4 entries, each `reply`; the per-pass sums equal `tokenUsage`, and the reply's figures equal the manifest's); `transcribe` (1 entry, its usage equal to `tokens`); a run naming a model the provider does not have (exit 1, `PROVIDER_REFUSED`, a failure manifest with 4 entries, each `refused` with status 404 and no usage, and no `tokens` in the error because nothing was measured); and a run where the second engine proposes and the first grades (the second engine's entry carried both counts, stated by its reply).
+- Not run live: a resend after a 503, a repair, a failure after tokens were spent, and a cancel. These rest on the tests, which use a fake provider. One real second-engine reply stated both counts; one sample does not show that the input count is always present.
+
 ## [0.6.15] - 2026-12-03
 
 A fix release for one error. **Through 0.6.14, every recipe file that `analyze --recipe-file` refused got the same JSON error, whatever was wrong with it.** A missing label, an instruction one character too long, an unknown field, a file that was not JSON and an id that broke its pattern all answered `USAGE` with `reason: "invalid-recipe-file"` and nothing more, so a caller could not tell which one thing to fix. In text mode the tool printed the validator's whole list, about 40 lines for one missing field, and for a file that was not JSON a piece of the file's own text.

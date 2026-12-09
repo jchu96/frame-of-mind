@@ -15,7 +15,7 @@ reviewed GitHub issue, use
 | Repository        | `jchu96/frame-of-mind`                      |
 | CLI               | `frameofmind`                               |
 | Skill             | `/frame-of-mind`                            |
-| Current version   | `0.6.15`                                    |
+| Current version   | `0.6.16`                                    |
 | Default model     | `gemini-3.8-flash`                          |
 | Gemini backend    | Developer API Files API                     |
 | Context providers | Bluedot MCP, Granola MCP/API, local file    |
@@ -269,7 +269,7 @@ frameofmind recipes
 Expected version:
 
 ```text
-0.6.15
+0.6.16
 ```
 
 ### 1.5 Configure Gemini
