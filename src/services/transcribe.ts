@@ -1,3 +1,5 @@
+import { UsageCallRecorder } from "../domain/usage-calls.js";
+import type { TokenCounts } from "../domain/token-usage.js";
 import { preparationDetails, uploadMedia, withMediaTransfer } from "../lib/media-transfer.js";
 import { type RangeClock } from "../domain/range-clock.js";
 import { boundIndex, boundMillis, humanTime, modelSpan, sourceBound } from "../domain/source-bound.js";
@@ -51,7 +53,8 @@ export interface TranscriptionAnalyzer {
 }
 export interface TranscribeDependencies {
   withSourceRecording: typeof withSourceRecording;
-  createAnalyzer: (apiKey: string, model: string) => TranscriptionAnalyzer;
+  createAnalyzer: (apiKey: string, model: string, usageCalls?: UsageCallRecorder) => TranscriptionAnalyzer;
+  onFailureUsage?: (tokens: TokenCounts) => void;
   extractAudioTrack: typeof extractAudioTrack;
   decodeSpeechEnvelope: typeof decodeSpeechEnvelope;
   probeDurationSeconds: typeof probeDurationSeconds;
@@ -76,7 +79,7 @@ export async function transcribe(options: TranscribeOptions, injected: Partial<T
 async function transcribeRecording(options: TranscribeOptions, injected: Partial<TranscribeDependencies>,
   job?: {scratchRoot: string; authorize: () => Promise<void>}) {
   const deps: TranscribeDependencies = {
-    createAnalyzer: (key, model) => new GeminiVideoAnalyzer(key, model),
+    createAnalyzer: (key, model, usageCalls) => new GeminiVideoAnalyzer(key, model, {usageCalls}),
     extractAudioTrack, probeDurationSeconds, decodeSpeechEnvelope, withSourceRecording,
     sleep: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
     stdout: line => { process.stdout.write(`${line}\n`); },
@@ -125,11 +128,15 @@ async function transcribeRecording(options: TranscribeOptions, injected: Partial
   const digest = await withRecordingProgress(deps.stderr, "fingerprint", bytes, () => sha256File(input));
   let receipt: SourceReceipt | undefined;
   let reported = false;
+  const recorder = new UsageCallRecorder(deps.now);
+  let usageAnalyzer: TranscriptionAnalyzer | undefined;
   const resolved = (clock: RangeClock) => receipt ??= new SourceReceipt(clock, digest, maxRangeSeconds());
   try {
     return await deps.withSourceRecording(input, {...options, onSourceResolved: resolved}, "audio", deps.stderr,
       (media, clock) => processWindows(media, clock, resolved(clock)));
   } catch (error) {
+    const tokens = usageAnalyzer?.usageSnapshot?.();
+    if (tokens && tokens.totalTokens > 0) deps.onFailureUsage?.(tokens);
     if (preparationDetails() && !options.signal?.aborted) {
       reported = true;
       throw preparationError(error, receipt?.document() ?? {recordingSha256:digest, coverage:{full:false,covered:[]}}, deps.stderr);
@@ -144,7 +151,8 @@ async function transcribeRecording(options: TranscribeOptions, injected: Partial
     canceled();
     if (!duration) throw new TranscribeError("Cannot read recording duration. Check ffprobe and the input file; see docs/RUNBOOK.md §6.20.", "DECODE_FAILED");
     const windows = planTranscriptionWindows(duration, TRANSCRIPTION_WINDOW_SECONDS, TRANSCRIPTION_OVERLAP_SECONDS);
-    const analyzer = deps.createAnalyzer(apiKey!, model);
+    const analyzer = deps.createAnalyzer(apiKey!, model, recorder);
+    usageAnalyzer = analyzer;
     deps.stdout(`model: ${model}; duration: ${Math.round(duration)} s; windows: ${windows.length}; retention: ${retention}; upload limit: 2 GB`);
     const temp = await createScratch("transcribe", job?.scratchRoot);
     const chunks: Array<{ segments: DerivedTranscriptionSegment[]; nominalStartSeconds: number; nominalSourceIndex: bigint }> = [];
@@ -261,11 +269,12 @@ async function transcribeRecording(options: TranscribeOptions, injected: Partial
     }
     deps.stdout(`segments: ${segments.length}; speakers: ${new Set(segments.map(s => s.speaker)).size}; adjustedCues: ${srt.adjustedCues}; blankCues: ${srt.blankCues}`);
     const usage = analyzer.usageSnapshot?.();
+    const usageCalls = recorder.finish();
     if (usage) deps.stdout(`tokens: ${JSON.stringify(usage)}`);
     return {
       source: receipt.document(), ...(quietLines !== undefined && { quietLines }), segments, paths, model, language: requestedLanguage ?? null,
       adjustedCues: srt.adjustedCues, blankCues: srt.blankCues,
-      retention, ...(usage && { tokens: usage }),
+      retention, ...(usage && { tokens: usage }), ...(usageCalls && {usageCalls}),
     };
   }
 }

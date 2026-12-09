@@ -1,3 +1,4 @@
+import type { LogicalCall, RequestUsage, ResendReason, UsageCallRecorder } from "../domain/usage-calls.js";
 import { claimSentence } from "../domain/grader-claim.js";
 import { uploadMedia } from "../lib/media-transfer.js";
 import { addTokenCounts, measuredTotal, type TokenCounts, type TokenUsage } from "../domain/token-usage.js";
@@ -45,7 +46,7 @@ import {
 import { DEFAULT_GEMINI_MODEL } from "./gemini-model.js";
 import { GEMINI_GENERATION_TRANSPORT_RETRIES } from "./gemini-generation-policy.js";
 import { classifyProviderError, providerErrorDescription } from "./gemini-error-class.js";
-import { StatusAwareGeminiClient } from "./gemini-client.js";
+import { generationDispatch, StatusAwareGeminiClient } from "./gemini-client.js";
 
 export { DEFAULT_GEMINI_MODEL } from "./gemini-model.js";
 
@@ -163,9 +164,12 @@ export class GeminiVideoAnalyzer {
   relativeEvidenceResponses = 0;
   private readonly jobTransport?: JobProviderTransport;
   private readonly fileUploader: GeminiFileUploader;
+  private readonly recorder?: UsageCallRecorder;
   private readonly generateContent: (
     parameters: GenerateContentParameters,
-    pass?: keyof TokenUsage,
+    pass: keyof TokenUsage,
+    call?: LogicalCall,
+    reason?: ResendReason,
   ) => Promise<Pick<GenerateContentResponse, "text" | "usageMetadata">>;
   private readonly getFile: (
     parameters: GetFileParameters,
@@ -200,18 +204,31 @@ export class GeminiVideoAnalyzer {
     dependencies: GeminiAnalyzerDependencies = {},
     readonly thinkingLevel?: ThinkingLevel,
   ) {
+    this.recorder = dependencies.usageCalls;
     this.jobTransport = dependencies.jobTransport;
     const ai = new StatusAwareGeminiClient(apiKey, MODEL_REQUEST_TIMEOUT_MS, this.jobTransport);
     this.fileUploader = this.jobTransport?.uploader(apiKey) ?? dependencies.fileUploader ?? createGeminiFileUploader(apiKey);
     const generateContent = dependencies.generateContent ??
       ((parameters: GenerateContentParameters) => ai.models.generateContent(parameters));
-    this.generateContent = async (parameters, pass = "other") => {
-      const response = await generateContent(thinkingLevel === undefined ? parameters : {
+    this.generateContent = async (parameters, pass, call, reason) => {
+      const send = () => generateContent(thinkingLevel === undefined ? parameters : {
         ...parameters,
         config: { ...parameters.config, thinkingConfig: { thinkingLevel: sdkThinkingLevel[thinkingLevel] } },
       });
-      this.recordUsage(response.usageMetadata, pass);
-      return response;
+      let finish: ReturnType<LogicalCall>;
+      const dispatched = () => { finish = call?.(reason); };
+      try {
+        // Injected providers are themselves the transport boundary.
+        if (dependencies.generateContent) dispatched();
+        const response = await (call && !dependencies.generateContent ? generationDispatch.run(dispatched, send) : send());
+        const counts = this.recordUsage(response.usageMetadata, pass);
+        finish?.({result: "reply", ...(counts && {usage: requestUsage(counts, response.usageMetadata!)})});
+        return response;
+      } catch (error) {
+        const {status} = classifyProviderError(error);
+        finish?.(status === undefined ? {result: "no-reply"} : {result: "refused", status});
+        throw error;
+      }
     };
     this.getFile = dependencies.getFile ??
       ((parameters) => ai.files.get(parameters));
@@ -528,7 +545,7 @@ export class GeminiVideoAnalyzer {
 
   async interrogate(
     file: GeminiFile,
-    candidate: Pick<IndexedMoment, "start" | "end" | "summary" | "surface"> & {withheld?:boolean; placementWindow?:import("../services/proposal-windows.js").PlacementWindow},
+    candidate: Pick<IndexedMoment, "start" | "end" | "summary" | "surface"> & {candidateId?: string; withheld?:boolean; placementWindow?:import("../services/proposal-windows.js").PlacementWindow},
     nearbyTranscript: string | undefined,
     recipe: AnalysisRecipe,
     focus?: string,
@@ -665,7 +682,7 @@ export class GeminiVideoAnalyzer {
     }, "detail",
       detailResponseSchema,
       "Gemini analysis response",
-      stills !== undefined,
+      stills !== undefined, candidate.candidateId,
     );
   }
 
@@ -679,7 +696,7 @@ export class GeminiVideoAnalyzer {
         { text: "At what timestamp in seconds does the white flash start? Return only the structured answer." },
       ] }],
       config: { httpOptions: { timeout: MODEL_REQUEST_TIMEOUT_MS }, mediaResolution: MediaResolution.MEDIA_RESOLUTION_LOW, responseMimeType: "application/json", responseJsonSchema: toGeminiProviderSchema(schema) },
-    }, "calibration");
+    }, "calibration", this.logicalCall("calibration"));
     return parseGeminiJson(response.text, schema, "Calibration response").seconds;
   }
 
@@ -764,14 +781,20 @@ export class GeminiVideoAnalyzer {
     return usage;
   }
 
+  private logicalCall(pass: keyof TokenUsage, candidateId?: string) {
+    return this.recorder?.logicalCall({engine: "gemini", model: this.model, pass, ...(candidateId && {candidateId})}, this.now);
+  }
+
   private async generate(
     parameters: GenerateContentParameters,
     phase: "index" | "detail" | "transcribe",
+    call?: LogicalCall,
+    reason?: ResendReason,
   ): Promise<Pick<GenerateContentResponse, "text" | "usageMetadata">> {
     let retriedNoReply = false;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        const response = await this.generateContent(parameters, phase === "transcribe" ? "transcript" : phase);
+        const response = await this.generateContent(parameters, phase === "transcribe" ? "transcript" : phase, call, reason);
         return response;
       } catch (error) {
         const provider = classifyProviderError(error);
@@ -780,6 +803,7 @@ export class GeminiVideoAnalyzer {
           ? phase === "detail" && noReply && !retriedNoReply
           : RETRYABLE_TRANSPORT_STATUSES.has(provider.status);
         if (!this.jobTransport && attempt < GEMINI_GENERATION_TRANSPORT_RETRIES && retryable) {
+          reason = noReply ? "no-reply" : "status";
           await this.sleep(generationRetryDelayMs(attempt));
           await this.beforeGenerationTransportRetry({
             phase,
@@ -819,7 +843,7 @@ export class GeminiVideoAnalyzer {
   private recordUsage(
     metadata: GenerateContentResponseUsageMetadata | undefined,
     pass: keyof TokenUsage,
-  ): void {
+  ): TokenCounts | undefined {
     this.pendingUsageCalls += 1;
     const totalTokens = metadata?.totalTokenCount;
     const promptTokens = metadata?.promptTokenCount;
@@ -849,6 +873,7 @@ export class GeminiVideoAnalyzer {
     if (!Object.values(this.lifetimeUsage).every(Number.isSafeInteger)) {
       this.lifetimeUsageAvailable = false;
     }
+    return counts;
   }
 
   private async generateStructured<T>(
@@ -857,8 +882,10 @@ export class GeminiVideoAnalyzer {
     schema: z.ZodType<T>,
     label: string,
     usesDetailStills = false,
+    candidateId?: string,
   ): Promise<T> {
-    const response = await this.generate(parameters, phase);
+    const call = this.logicalCall(phase === "transcribe" ? "transcript" : phase, candidateId);
+    const response = await this.generate(parameters, phase, call);
     try {
       return parseGeminiJson(response.text, schema, label);
     } catch (error) {
@@ -867,7 +894,7 @@ export class GeminiVideoAnalyzer {
       try {
         repaired = await this.generate(
           withValidationRepairInstruction(parameters, error, usesDetailStills),
-          phase,
+          phase, call, "repair",
         );
       } catch (generationError) {
         if (generationError instanceof CandidateAnalysisError) {
@@ -1037,7 +1064,28 @@ function escapePromptData(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
+function requestUsage(counts: TokenCounts, metadata: GenerateContentResponseUsageMetadata): RequestUsage {
+  const valid = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0;
+  const usage: RequestUsage = {...counts};
+  if (valid(metadata.cachedContentTokenCount)) usage.cachedTokens = metadata.cachedContentTokenCount;
+  if (valid(metadata.thoughtsTokenCount)) usage.thoughtsTokens = metadata.thoughtsTokenCount;
+  if (metadata.promptTokensDetails) {
+    const split = new Map<"text" | "sound" | "picture", number>();
+    for (const part of metadata.promptTokensDetails) {
+      const kind = part?.modality === "TEXT" ? "text" : part?.modality === "AUDIO" ? "sound"
+        : part?.modality === "IMAGE" || part?.modality === "VIDEO" ? "picture" : undefined;
+      if (!kind || !valid(part.tokenCount)) return usage;
+      const sum = (split.get(kind) ?? 0) + part.tokenCount;
+      if (!valid(sum)) return usage;
+      split.set(kind, sum);
+    }
+    usage.promptByKind = Array.from(split, ([kind, tokens]) => ({kind, tokens}));
+  }
+  return usage;
+}
+
 export interface GeminiAnalyzerDependencies {
+  usageCalls?: UsageCallRecorder;
   onGradingRetry?: (message: string) => void | Promise<void>;
   jobTransport?: JobProviderTransport;
   fileUploader?: GeminiFileUploader;

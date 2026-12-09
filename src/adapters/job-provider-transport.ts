@@ -51,7 +51,7 @@ export class JobProviderTransport {
     if (this.retention === "provider") this.deleteHolds--;
   }
 
-  async fetch(input: string | URL | Request, init: RequestInit = {}) {
+  async fetch(input: string | URL | Request, init: RequestInit = {}, onGenerationDispatch?: () => void) {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.origin !== "https://generativelanguage.googleapis.com" || url.username || url.password) {
       throw new ContractError("PROVIDER_REFUSED", "Unexpected provider destination.");
@@ -77,6 +77,7 @@ export class JobProviderTransport {
     let response: Response;
     try {
       if (op === "finalize") mediaRequestStarted();
+      if (op === "generate") onGenerationDispatch?.();
       response = await fetch(url, {...init, redirect: "error"});
     } catch {
       this.lost?.();

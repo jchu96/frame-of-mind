@@ -27,7 +27,8 @@ import { join, resolve } from "node:path";
 import { geminiEnginePorts } from "../adapters/gemini-candidates.js";
 import { resolveTranscriptLanguage } from "../domain/transcript-language.js";
 import type { RunNote } from "../domain/run-notes.js";
-import type { TokenUsage } from "../domain/token-usage.js";
+import { UsageCallRecorder } from "../domain/usage-calls.js";
+import { measuredTotal, type TokenCounts, type TokenUsage } from "../domain/token-usage.js";
 import type { UploadRetention } from "../domain/retention.js";
 import type { File as GeminiFile } from "@google/genai";
 import { z } from "zod";
@@ -265,6 +266,7 @@ export interface AnalyzeExecutionOptions {
   readCleanupKey?: (timeoutMs:number)=>Promise<string|undefined>;
   /** Include the per-pass usage receipt in CLI manifests. */
   includeTokenUsage?: boolean;
+  onFailureUsage?: (tokens: TokenCounts) => void;
   /** The job caller supplies a fresh private directory inside its output grant. */
   jobScratchRoot?: string;
   /** Called after the failure manifest has been atomically published. */
@@ -320,7 +322,7 @@ export interface AnalysisVideoAnalyzer {
   ): Promise<AnalysisIndex>;
   interrogate(
     file: GeminiFile,
-    candidate: Pick<IndexedMoment, "start" | "end" | "summary" | "surface"> & {withheld?:boolean; placementWindow?:import("./proposal-windows.js").PlacementWindow},
+    candidate: Pick<IndexedMoment, "start" | "end" | "summary" | "surface"> & {candidateId?:string; withheld?:boolean; placementWindow?:import("./proposal-windows.js").PlacementWindow},
     nearbyTranscript: string | undefined,
     recipe: AnalysisRecipe,
     focus?: string,
@@ -361,10 +363,11 @@ export interface RecordingEngine {
 }
 export interface AnalysisOrchestratorDependencies {
   createContextSource(options: ContextEnrichedAnalyzeOptions): MeetingContextSource;
-  createEngines?(apiKey: string, options: AnalyzeOptions, onGradingRetry: (message: string) => Promise<void>): AnalysisEnginePorts;
+  createEngines?(apiKey: string, options: AnalyzeOptions, onGradingRetry: (message: string) => Promise<void>, usageCalls?: UsageCallRecorder): AnalysisEnginePorts;
   createAnalyzer?(
     apiKey: string,
     options: AnalyzeOptions,
+    usageCalls?: UsageCallRecorder,
   ): AnalysisVideoAnalyzer;
   receiptDirectory?: string;
   withSourceRecording?: typeof withSourceRecording;
@@ -412,7 +415,7 @@ export class AnalysisOrchestrator {
     this.createContextSource = dependencies.createContextSource;
     const legacyFactory = dependencies.createAnalyzer;
     if (dependencies.createEngines) this.createEngines = dependencies.createEngines;
-    else if (legacyFactory) this.createEngines = (key, options) => geminiEnginePorts(legacyFactory(key,options));
+    else if (legacyFactory) this.createEngines = (key, options, _retry, usageCalls) => geminiEnginePorts(legacyFactory(key, options, usageCalls));
     else throw new Error("No analysis engines registered.");
     this.nextRunId = dependencies.createRunId ?? createRunId;
     this.now = dependencies.now ?? (() => new Date().toISOString());
@@ -441,6 +444,14 @@ export class AnalysisOrchestrator {
 
   private async run(options: AnalyzeOptions, execution: AnalyzeExecutionOptions, shoot?:ShootSource): Promise<AnalyzeResult> {
     checkRoles(options, options.candidatesFile !== undefined, options.recipe.engines);
+    const recorder = execution.includeTokenUsage ? new UsageCallRecorder(this.now) : undefined;
+    let usageAnalyzer: AnalysisVideoAnalyzer | undefined;
+    const usageFields = () => {
+      if (!recorder) return {};
+      const tokenUsage = usageAnalyzer?.measuredUsageByPass?.();
+      const usageCalls = recorder.finish();
+      return {...(tokenUsage && {tokenUsage}), ...(usageCalls && {usageCalls})};
+    };
     const progress = execution.progress ?? NOOP_PROGRESS_REPORTER;
     const queries = options.query ?? options.recipe.searchQueries ?? [];
     const plan = shoot ? structuredClone(shoot.plan) : enginePlan({...options, search:!!options.library && !!queries.length, file:options.candidatesFile !== undefined, recipe:options.recipe.engines,
@@ -646,8 +657,9 @@ export class AnalysisOrchestrator {
       let route = plan.used!;
       const engines = route.proposer.engine === "gemini" || route.grader.engine === "gemini"
         ? this.createEngines(options.apiKey, {...options, twelvelabsKey:undefined},
-          message => report(progress, { kind: "stage", stage: "interrogating", message })) : undefined;
+          message => report(progress, { kind: "stage", stage: "interrogating", message }), recorder) : undefined;
       const analyzer = engines?.media;
+      usageAnalyzer = analyzer;
       const runModel = route.grader.engine === "gemini" ? analyzer!.model : PEGASUS_MODEL;
       const preGradeCalls:EngineCall[] = [];
       const gradeCallsByCandidate:EngineCall[] = [];
@@ -675,7 +687,7 @@ export class AnalysisOrchestrator {
       const twelve = catalog && request ? new TwelveLabs(request,catalog,
         {path:localVideo,originalPath,mime:uploadMimeType,bytes:recordingSizeBytes,duration,sha:recordingSha256,
           sentSha:uploadedCutSha256 ?? recordingSha256,clock:sourceClock},options.twelveLabsShape ?? "flat",options.indexWaitSeconds,
-        this.now,this.sleep,tellRoute,recordUpload,execution.signal,options.library,queries,options.searchEvidence,options.maxIncidents) : undefined;
+        this.now,this.sleep,tellRoute,recordUpload,execution.signal,options.library,queries,options.searchEvidence,options.maxIncidents,recorder) : undefined;
       if (shoot) {
         if (!twelve) throw new ContractError("CAPABILITY_MISSING","Private library unavailable.");
         twelve.borrow(shoot.entries,shoot.search);
@@ -1048,7 +1060,7 @@ export class AnalysisOrchestrator {
         const failure = runFailureManifestSchema.parse({
           ...receipt.document(), ...(uploadedCutSha256 && {uploadedCutSha256}),
           schemaVersion: 1,
-          ...engineRecords(),
+          ...engineRecords(), ...usageFields(),
           toolVersion: VERSION,
           runId,
           status: "failed",
@@ -1304,7 +1316,7 @@ export class AnalysisOrchestrator {
                 const grade:RecordingEngine["grade"]=entry && engine==="twelvelabs" ? twelve!.gradeEntry.bind(twelve!,entry) :
                   (...args:Parameters<RecordingEngine["grade"]>)=>adapterFor("grader").grade(...args);
                 const detail = await measured("grader",[window.start,window.end],onReply=>grade(onReply,
-                  {start:candidate.start, end:candidate.end, ...(gradingPlacement && {placementWindow:gradingPlacement}), ...(options.withholdGraderClaim ? {summary:"",withheld:true} : {summary:row.reason || row.label, surface:row.surface})},
+                  {start:candidate.start, end:candidate.end, ...(recorder && {candidateId:row.id}), ...(gradingPlacement && {placementWindow:gradingPlacement}), ...(options.withholdGraderClaim ? {summary:"",withheld:true} : {summary:row.reason || row.label, surface:row.surface})},
                   effectiveTranscript && (alignment || transcriptIsDerived)
                     ? nearbyTranscript(
                         effectiveTranscript,
@@ -1751,7 +1763,6 @@ export class AnalysisOrchestrator {
           });
         }
         assertNotCanceled(execution.signal);
-        const tokenUsage = execution.includeTokenUsage ? analyzer?.measuredUsageByPass?.() : undefined;
         if (outcome.status === "complete" && sourceClock.lengthKnown) receipt.cover(sourceClock.from,sourceClock.to);
         else for (const {candidate} of items) {
           receipt.cover(boundIndex(candidate.exactSpan!.start),boundIndex(candidate.exactSpan!.endExclusive));
@@ -1778,7 +1789,7 @@ export class AnalysisOrchestrator {
         const manifestBase = {
           ...engineRecords(), engineItems,
           ...receipt.document(), ...(uploadedCutSha256 && {uploadedCutSha256}), ...(proseTimeUnverified && {proseTimeUnverified:true as const}),
-          ...(tokenUsage && { tokenUsage }),
+          ...usageFields(),
           clock,
           toolVersion: VERSION,
           runId,
@@ -1916,7 +1927,7 @@ export class AnalysisOrchestrator {
         const failure = runFailureManifestSchema.parse({
           ...receipt.document(), ...(uploadedCutSha256 && {uploadedCutSha256}),
           schemaVersion: 1,
-          ...engineRecords(),
+          ...engineRecords(), ...usageFields(),
           toolVersion: VERSION,
           runId,
           status: "failed",
@@ -1979,6 +1990,10 @@ export class AnalysisOrchestrator {
       }
       });
     } catch (error) {
+      if (execution.onFailureUsage) {
+        const tokens = measuredTotal(usageAnalyzer?.measuredUsageByPass?.());
+        if (tokens) execution.onFailureUsage(tokens);
+      }
       if (preparing && preparationDetails() && !execution.signal?.aborted) {
         const source = preparing.receipt?.document() ?? {recordingSha256:preparing.recordingSha256, coverage:{full:false, covered:[]}};
         const tell = execution.jobScratchRoot ? undefined : (line: string) => process.stderr.write(line + "\n");
@@ -2004,9 +2019,9 @@ export async function analyzeMeeting(
 export function createDefaultAnalysisOrchestrator(): AnalysisOrchestrator {
   return new AnalysisOrchestrator({
     createContextSource: defaultCreateContextSource,
-    createEngines: (apiKey, analyzeOptions, onGradingRetry) => geminiEnginePorts(
+    createEngines: (apiKey, analyzeOptions, onGradingRetry, usageCalls) => geminiEnginePorts(
       new GeminiVideoAnalyzer(apiKey, analyzeOptions.model ?? (applicationSetting("GEMINI_MODEL") || DEFAULT_GEMINI_MODEL),
-        { onGradingRetry }, analyzeOptions.thinkingLevel)),
+        { onGradingRetry, usageCalls }, analyzeOptions.thinkingLevel)),
   });
 }
 

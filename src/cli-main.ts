@@ -422,6 +422,8 @@ program
       const startedAt = Date.now();
       let stage = "cli";
       const warnings: string[] = [];
+      let tokensOnFailure: ReturnType<typeof measuredTotal>;
+      let canceled = false;
       let failureFolder: string | undefined;
       let failedRun:import("./domain/run-failure.js").RunFailureManifest | undefined;
       let analyzeOptions: AnalyzeOptions | undefined;
@@ -565,6 +567,7 @@ program
               readCleanupKey:async (timeoutMs:number)=>config.providerKey("twelvelabs",timeoutMs),
             }),
             signal: cancellation.signal,
+            onFailureUsage(tokens: NonNullable<typeof tokensOnFailure>) { tokensOnFailure = tokens; },
             onFailurePublished(directory: string, manifest:NonNullable<typeof failedRun>) { failureFolder = directory; failedRun = manifest; },
             progress: {
               report(event: AnalysisProgressEvent) {
@@ -617,6 +620,7 @@ program
             result = await analyzeMeeting(analyzeOptions, execution);
           }
         } finally {
+          canceled = cancellation.signal.aborted;
           process.off("SIGINT" as never, cancel);
         }
         printAnalysisSummary(result, flags.json ? process.stderr : process.stdout);
@@ -629,7 +633,7 @@ program
             ...(result.snapSummary && { snapSummary: result.snapSummary }),
             runFolder: resolve(result.directory),
             retention: analyzeOptions.retention,
-            ...(tokens && { tokens }),
+            ...(tokens && { tokens, tokenUsage: result.manifest.tokenUsage }),
             runId: result.manifest.runId,
             outcome: result.outcome.status,
             acceptedCount: result.outcome.candidates.accepted,
@@ -657,14 +661,17 @@ program
             version: VERSION,
           },
         );
+        const tokens = measuredTotal(failedRun?.tokenUsage) ?? tokensOnFailure;
+        if (!failureFolder && tokens && (canceled || faultCode(error) === "CANCELLED")) process.stderr.write(`tokens: ${JSON.stringify(tokens)}\n`);
         if (flags.json && failureFolder) {
           throw new CliError(faultCode(error), failedRun?.library?.some(copy=>copy.uploadId) && error instanceof CliError && error.details?.reason === "media-limit" ? error.message : "Analysis failed.", {
-            ...(error instanceof CliError && error.details), runFolder: resolve(failureFolder),
+            ...(error instanceof CliError && error.details), runFolder: resolve(failureFolder), ...(tokens && {tokens}),
             ...(failedRun?.enginePlan && {enginePlan:failedRun.enginePlan,engineCalls:failedRun.engineCalls}),
             ...(failedRun?.search && {search:failedRun.search}),
             ...(failedRun?.library && {library:failedRun.library,indexWait:failedRun.indexWait}),
           });
         }
+        if (flags.json && tokens) throw new CliError(faultCode(error), "Analysis failed.", {...(error instanceof CliError && error.details), tokens});
         if (!analyzeOptions && error instanceof OptionError) {
           throw error.asUsageError();
         }

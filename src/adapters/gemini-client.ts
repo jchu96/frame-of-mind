@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { JobProviderTransport } from "./job-provider-transport.js";
 import { ContractError } from "../domain/contract-error.js";
 import { GoogleGenAI } from "@google/genai";
@@ -5,6 +6,9 @@ import {
   classifyTransportFailure, evidencedFault, ProviderEvidenceError, hasConflictingProviderStatus,
   ProviderStatusConflictError,
 } from "./gemini-error-class.js";
+
+/** Per-invocation dispatch callback. Concurrent generations may reach fetch out of order. */
+export const generationDispatch = new AsyncLocalStorage<() => void>();
 
 /**
  * @google/genai 2.21.0 has no public fetch hook and stringifies error envelopes
@@ -29,8 +33,9 @@ export class StatusAwareGeminiClient extends GoogleGenAI {
         if (job) {
           const [url, init, , deadline, signal] = args as [string, RequestInit, unknown, number, AbortSignal?];
           const timeoutSignal = AbortSignal.timeout(deadline || timeout);
-          response = await job.fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal });
+          response = await job.fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal }, generationDispatch.getStore());
         } else {
+          generationDispatch.getStore()?.();
           response = await apiCall(...args);
         }
       }

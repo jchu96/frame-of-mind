@@ -3,6 +3,16 @@
   "type": "object",
   "required": ["schemaVersion"],
   "definitions": {
+    "count": {"type":"integer","minimum":0,"maximum":9007199254740991},
+    "tokens": {
+      "type": "object",
+      "properties": {
+        "promptTokens": {"type": "integer", "minimum": 0},
+        "outputTokens": {"type": "integer", "minimum": 0},
+        "totalTokens": {"type": "integer", "minimum": 1}
+      },
+      "required": ["promptTokens", "outputTokens", "totalTokens"]
+    },
     "frameTiming": {
       "oneOf": [
         {
@@ -42,7 +52,7 @@
     "properties": {
       "error": {
         "type": "object",
-        "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "details": {"type":"object","allOf":[{"$ref":"#/definitions/source"}],"properties":{"phase":{"const":"prepare"},"sent":{"const":false},"reason":{"type":"string","description":"Fixed usage reason. For a range scan that cannot verify the cut, measured timing is in details.frameTiming."}}}},
+        "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "details": {"type":"object","allOf":[{"$ref":"#/definitions/source"}],"properties":{"tokens":{"$ref":"#/definitions/tokens"},"phase":{"const":"prepare"},"sent":{"const":false},"reason":{"type":"string","description":"Fixed usage reason. For a range scan that cannot verify the cut, measured timing is in details.frameTiming."}}}},
         "required": ["code", "message"]
       }
     }
@@ -52,14 +62,36 @@
     "properties": {
       "quietLines": {"type": "integer", "minimum": 0},
       "retention": {"enum": ["provider", "run"]},
-      "tokens": {
-        "type": "object",
-        "properties": {
-          "promptTokens": {"type": "integer", "minimum": 0},
-          "outputTokens": {"type": "integer", "minimum": 0},
-          "totalTokens": {"type": "integer", "minimum": 1}
-        },
-        "required": ["promptTokens", "outputTokens", "totalTokens"]
+      "tokens": {"$ref":"#/definitions/tokens"},
+      "usageCalls": {
+        "type":"array", "maxItems":16384, "items":{
+          "type":"object", "additionalProperties":false,
+          "required":["call","attempt","pass","engine","model","utc","durationMs","result"],
+          "properties":{
+            "call":{"type":"integer","minimum":1}, "attempt":{"type":"integer","minimum":1},
+            "resendReason":{"enum":["status","no-reply","repair"]}, "pass":{"enum":["transcript","index","detail","calibration","other"]},
+            "engine":{"enum":["gemini","twelvelabs"]}, "model":{"type":"string","minLength":1},
+            "utc":{"type":"string","format":"date-time","pattern":"Z$"}, "durationMs":{"type":"integer","minimum":0},
+            "result":{"enum":["reply","refused","no-reply"]}, "status":{"type":"integer","minimum":100,"maximum":599},
+            "candidateId":{"type":"string","minLength":1},
+            "usage":{
+              "type":"object", "additionalProperties":false, "required":["promptTokens","outputTokens","totalTokens"],
+              "properties":{
+                "promptTokens":{"$ref":"#/definitions/count"}, "outputTokens":{"$ref":"#/definitions/count"},
+                "totalTokens":{"$ref":"#/definitions/count"}, "cachedTokens":{"$ref":"#/definitions/count"},
+                "thoughtsTokens":{"$ref":"#/definitions/count"}, "promptByKind":{"type":"array","maxItems":3,
+                  "items":{"type":"object","additionalProperties":false,"required":["kind","tokens"],
+                    "properties":{"kind":{"enum":["picture","sound","text"]},"tokens":{"$ref":"#/definitions/count"}}}}
+              }
+            }
+          },
+          "allOf":[
+            {"if":{"properties":{"attempt":{"const":1}}},"then":{"not":{"required":["resendReason"]}},"else":{"required":["resendReason"]}},
+            {"if":{"required":["status"]},"then":{"properties":{"result":{"const":"refused"}}}},
+            {"if":{"required":["usage"]},"then":{"properties":{"result":{"const":"reply"}}}},
+            {"if":{"required":["candidateId"]},"then":{"properties":{"pass":{"const":"detail"}}}}
+          ]
+        }
       },
       "paths": {"type": "array", "items": {"type": "string"}},
       "model": {"type": "string"},
