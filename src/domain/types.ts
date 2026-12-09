@@ -203,6 +203,7 @@ export type ThinkingLevel = typeof THINKING_LEVELS[number];
 interface RunManifestBase extends RangeFields {
   clock?: RunClock;
   tokenUsage?: TokenUsage;
+  usageCalls?: import("./usage-calls.js").UsageCall[];
   toolVersion: string;
   promptRevision: string;
   runId: string;
