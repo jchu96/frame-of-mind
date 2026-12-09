@@ -28,6 +28,7 @@ export class StatusAwareGeminiClient extends GoogleGenAI {
     }
     const apiCall = transport.apiCall.bind(this.apiClient);
     transport.apiCall = async (...args) => {
+      const callerSignal = args[4] as AbortSignal | undefined;
       let response: Response;
       try {
         if (job) {
@@ -35,14 +36,13 @@ export class StatusAwareGeminiClient extends GoogleGenAI {
           const timeoutSignal = AbortSignal.timeout(deadline || timeout);
           response = await job.fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal }, generationDispatch.getStore());
         } else {
-          generationDispatch.getStore()?.();
+          if (!callerSignal?.aborted) generationDispatch.getStore()?.();
           response = await apiCall(...args);
         }
       }
       catch (error) {
         // The SDK's per-attempt deadline aborts fetch without a TimeoutError.
         // A caller's explicit cancellation uses the same exception name.
-        const callerSignal = args[4] as AbortSignal | undefined;
         const deadlineExpired = error instanceof Error && error.name === "AbortError" && !callerSignal?.aborted;
         if (deadlineExpired || classifyTransportFailure(error).fault === "PROVIDER_UNREACHABLE") {
           throw new ContractError("PROVIDER_UNREACHABLE", "Gemini gave no response.");

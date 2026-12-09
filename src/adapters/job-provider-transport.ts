@@ -77,7 +77,7 @@ export class JobProviderTransport {
     let response: Response;
     try {
       if (op === "finalize") mediaRequestStarted();
-      if (op === "generate") onGenerationDispatch?.();
+      if (op === "generate" && !init.signal?.aborted) onGenerationDispatch?.();
       response = await fetch(url, {...init, redirect: "error"});
     } catch {
       this.lost?.();

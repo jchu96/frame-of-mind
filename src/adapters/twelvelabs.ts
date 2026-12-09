@@ -23,7 +23,7 @@ import { ScratchReceipts } from "./twelvelabs-receipts.js";
 const apiResponse = z.object({
   _id:z.string().optional(), asset_id:z.string().optional(), task_id:z.string().optional(), custom_id:z.string().nullish(), status:z.string().optional(),
   user_metadata:z.object({operationId:z.string().optional()}).nullish(),
-  error:z.object({message:z.string().nullish()}).nullish(), result:z.object({data:z.unknown(), usage:z.unknown()}).nullish(),
+  error:z.object({message:z.string().nullish()}).nullish(), result:z.object({data:z.unknown().optional(), usage:z.unknown().optional()}).nullish(),
 });
 
 type Phase = "index"|"upload"|"propose"|"grade";

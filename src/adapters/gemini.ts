@@ -226,7 +226,8 @@ export class GeminiVideoAnalyzer {
         return response;
       } catch (error) {
         const {status} = classifyProviderError(error);
-        finish?.(status === undefined ? {result: "no-reply"} : {result: "refused", status});
+        finish?.(status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599
+          ? {result: "refused", status} : {result: "no-reply"});
         throw error;
       }
     };
@@ -1069,7 +1070,7 @@ function requestUsage(counts: TokenCounts, metadata: GenerateContentResponseUsag
   const usage: RequestUsage = {...counts};
   if (valid(metadata.cachedContentTokenCount)) usage.cachedTokens = metadata.cachedContentTokenCount;
   if (valid(metadata.thoughtsTokenCount)) usage.thoughtsTokens = metadata.thoughtsTokenCount;
-  if (metadata.promptTokensDetails) {
+  if (Array.isArray(metadata.promptTokensDetails)) {
     const split = new Map<"text" | "sound" | "picture", number>();
     for (const part of metadata.promptTokensDetails) {
       const kind = part?.modality === "TEXT" ? "text" : part?.modality === "AUDIO" ? "sound"

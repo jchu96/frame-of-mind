@@ -23,6 +23,7 @@ import { secondsToTimestamp, timestampToSeconds } from "../src/lib/time.js";
 import type { DerivedTranscriptionSegment } from "../src/domain/types.js";
 import { GeminiVideoAnalyzer } from "../src/adapters/gemini.js";
 import { GeminiHostedAnalysisProvider, resolveHostedTranscript } from "../apps/workflows/src/provider.js";
+import { UsageCallRecorder } from "../src/domain/usage-calls.js";
 import { expectOriginalLanguage, requestText } from "./helpers/transcription-request.js";
 
 vi.mock("../src/services/media-capabilities.js", () => ({ requireMedia: async () => {} }));
@@ -680,11 +681,11 @@ describe("validation", () => {
     for (const env of [undefined, "", "gemini-pro-latest"]) {
       vi.stubEnv("GEMINI_MODEL", env);
       const f = await fixture(10); await transcribe(f.options, f.deps);
-      expect(f.deps.createAnalyzer).toHaveBeenCalledExactlyOnceWith("test-key", env || DEFAULT_GEMINI_MODEL);
+      expect(f.deps.createAnalyzer).toHaveBeenCalledExactlyOnceWith("test-key", env || DEFAULT_GEMINI_MODEL, expect.any(UsageCallRecorder));
     }
     vi.stubEnv("GEMINI_MODEL", "gemini-pro-latest");
     const f = await fixture(10); await cli(f, ["--model", "gemini-test"]);
-    expect(f.deps.createAnalyzer).toHaveBeenCalledExactlyOnceWith("test-key", "gemini-test");
+    expect(f.deps.createAnalyzer).toHaveBeenCalledExactlyOnceWith("test-key", "gemini-test", expect.any(UsageCallRecorder));
   });
   it("an invalid --model makes zero uploads", async () => {
     const f = await fixture(); await cli(f, ["--model", "invalid/model"]);
