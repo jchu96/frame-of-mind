@@ -920,7 +920,7 @@ flag a line written into silence. Background noise can leave invented speech unm
 
 Before uploading, `analyze` and `transcribe` print `retention: provider` or `retention: run` on stderr.
 Their JSON success documents include `retention` and, when measured, `tokens` with `promptTokens`, `outputTokens` and `totalTokens`.
-The analyze manifest groups measured counts by pass in `tokenUsage`. The transcript JSON lists each window’s owned start second in `windowStarts`.
+`analyze --json` and the run manifest group measured Gemini counts by pass in `tokenUsage`. The optional `usageCalls` list in the manifest records each model request in send order, including resends, duration in milliseconds, outcome, and any tokens the provider reported. Failed runs carry both fields in `failure-manifest.json`. `transcribe --json` returns the list directly. Second-engine search is recorded in the `search` receipt and is excluded from `usageCalls`. The transcript JSON lists each window’s owned start second in `windowStarts`.
 
 Audio uploads follow `--retention provider|run`, then
 `FRAME_OF_MIND_UPLOAD_RETENTION`, then `provider`. Every kept upload is reported

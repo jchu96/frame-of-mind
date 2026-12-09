@@ -1028,7 +1028,7 @@ The speakers header and optional transcript JSON record the canonical tag as
   sentence as a run warning. Treat a marked line as worth a look, not as proven wrong: the mark
   only catches a line written into true silence.
 - Before uploading, `analyze` and `transcribe` write `retention: provider` or `retention: run` to stderr. Read `retention` and any measured `tokens` (`promptTokens`, `outputTokens`, `totalTokens`) from their JSON success documents.
-  For the analyze breakdown, read `tokenUsage` in the manifest. The transcript JSON’s `windowStarts` gives the owned source seconds, for example `[0, 600, 1200]` for a 1,500-second recording.
+  For the Gemini breakdown, read `tokenUsage` in `manifest.json`. `usageCalls` lists model sends in chronological order. Group by `call` and look for `attempt` above 1. `resendReason` distinguishes an HTTP status, a missing reply, and a validation repair. `durationMs` measures each send separately. A missing `usage` means the provider supplied no usable counts. Second-engine counts appear only on the individual call. After failure, read both fields in `failure-manifest.json` for usage up to publication. A `no-reply` entry can include a request still open at that point. The JSON error details include `tokens` when measured. The transcript JSON’s `windowStarts` gives the owned source seconds, for example `[0, 600, 1200]` for a 1,500-second recording.
 - `--retention provider|run` overrides `FRAME_OF_MIND_UPLOAD_RETENTION`; default
   is `provider`. `--keep-upload` / `--delete-upload` alias those choices.
   Conflicting settings fail before upload. Each kept audio upload is reported

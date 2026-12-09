@@ -92,7 +92,7 @@ On `analyze` and `analyze start`, the optional `--thinking-level` accepts
 Replaying a request ID with a different level returns `REQUEST_CONFLICT`.
 
 Both commands print `retention: provider` or `retention: run` on stderr before any upload. Their JSON success documents include `retention` and optional `tokens` with `promptTokens`, `outputTokens` and `totalTokens`.
-The analyze manifest’s optional `tokenUsage` groups measured counts under `transcript`, `index`, `detail` (including repairs), `calibration` and `other`. A pass appears only when it reports usage.
+The analyze manifest’s optional `tokenUsage` groups measured counts under `transcript`, `index`, `detail` (including repairs), `calibration` and `other`. A pass appears only when it reports usage. Read `usageCalls` in the run folder for individual model sends, including resends and any second-engine token counts. A failed run exposes the same measurements in `failure-manifest.json`.
 The transcript JSON’s `windowStarts` lists the first source second owned by each window, excluding overlap.
 
 When the local sound measure runs, the transcribe receipt and transcript JSON carry
