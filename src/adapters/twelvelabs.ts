@@ -1,3 +1,4 @@
+import type { LogicalCall, RequestUsage, UsageCallRecorder } from "../domain/usage-calls.js";
 import { createHash } from "node:crypto";
 import { openAsBlob } from "node:fs";
 import { z } from "zod";
@@ -22,7 +23,7 @@ import { ScratchReceipts } from "./twelvelabs-receipts.js";
 const apiResponse = z.object({
   _id:z.string().optional(), asset_id:z.string().optional(), task_id:z.string().optional(), custom_id:z.string().nullish(), status:z.string().optional(),
   user_metadata:z.object({operationId:z.string().optional()}).nullish(),
-  error:z.object({message:z.string().nullish()}).nullish(), result:z.object({data:z.string().nullish()}).nullish(),
+  error:z.object({message:z.string().nullish()}).nullish(), result:z.object({data:z.unknown().optional(), usage:z.unknown().optional()}).nullish(),
 });
 
 type Phase = "index"|"upload"|"propose"|"grade";
@@ -36,21 +37,37 @@ function fault(phase:Phase,reason:EngineReason,message = "Twelve Labs request fa
   return new ContractError(codes[reason],message,{engine:"twelvelabs",phase,reason});
 }
 
+class TwelveRefusal extends ContractError {
+  constructor(phase: Phase, reason: EngineReason, readonly status?: number) {
+    super(codes[reason], "Twelve Labs request failed.", {engine: "twelvelabs", phase, reason});
+  }
+}
+
+const statedTokens = z.object({input_tokens: z.int().nonnegative(), output_tokens: z.int().nonnegative()});
+function taskUsage(raw: unknown): RequestUsage | undefined {
+  const parsed = statedTokens.safeParse(raw);
+  if (!parsed.success) return;
+  const {input_tokens: promptTokens, output_tokens: outputTokens} = parsed.data;
+  const totalTokens = promptTokens + outputTokens;
+  if (Number.isSafeInteger(totalTokens)) return {promptTokens, outputTokens, totalTokens};
+}
+
 export function twelveTransport(key:string) {
-  return async (path:string, init:RequestInit = {}) => {
+  return async (path:string, init:RequestInit = {}, onSend?: () => void) => {
     const headers = new Headers(init.headers);
     headers.set("x-api-key",key);
     const timeout = AbortSignal.timeout(120_000);
     const signal = init.signal ? AbortSignal.any([init.signal,timeout]) : timeout;
+    if (!signal.aborted) onSend?.();
     return fetch("https://api.twelvelabs.io/v1.3"+path,{...init,headers,signal,redirect:"error"});
   };
 }
 type Transport = ReturnType<typeof twelveTransport>;
-type TwelveRequestOptions = {retries?:number;allowMissing?:boolean;onReply?:()=>void};
+type TwelveRequestOptions = {retries?:number;allowMissing?:boolean;onReply?:()=>void;onSend?:()=>void};
 
 export async function checkedTwelveRequest(request:Transport, sleep:(ms:number)=>Promise<void>, signal:AbortSignal|undefined, phase:Phase,path:string,init:RequestInit = {}, refuseCreation?: ()=>Promise<void>, options:TwelveRequestOptions = {}):Promise<Response> {
   let response:Response;
-  try { response = await request(path,{...init,signal:init.signal ?? signal}); }
+  try { response = await request(path,{...init,signal:init.signal ?? signal},options.onSend); }
   catch (e) {
     signal?.throwIfAborted();
     throw fault(phase,(e as Error)?.name === "TimeoutError" ? "request-timeout" : "network");
@@ -72,7 +89,7 @@ export async function checkedTwelveRequest(request:Transport, sleep:(ms:number)=
       response.status === 429 ? "rate-limit" : response.status === 408 || response.status === 504 ? "request-timeout" :
       response.status === 413 || ["video_duration_too_long","video_duration_too_short","video_filesize_too_large","media_filesize_too_large"].includes(code) ? "media-limit" :
       response.status >= 500 ? "network" : "invalid-reply";
-    throw fault(phase,reason);
+    throw new TwelveRefusal(phase,reason,response.status);
   }
   return response;
 }
@@ -199,7 +216,7 @@ export class TwelveLabs implements RecordingEngine {
     private readonly sleep:(ms:number)=>Promise<void>, private readonly tell:(line:string)=>Promise<void>,
     private readonly recordUpload:()=>void, private readonly signal?:AbortSignal, private readonly library?:string,
     private readonly queries:readonly string[]=[], private readonly evidence:EvidenceKind[]=["picture","sound","words"],
-    private readonly budget=10) {
+    private readonly budget=10, private readonly usageCalls?: UsageCallRecorder) {
     this.indexWait = {limitSeconds:limit ?? Math.ceil(900+(recording.duration ?? 0)/2),elapsedMs:0};
   }
   private async raw(phase:Phase,path:string,init:RequestInit = {}, creation?:CopyReceipt, options:TwelveRequestOptions = {}):Promise<Response> {
@@ -210,8 +227,8 @@ export class TwelveLabs implements RecordingEngine {
     const response = await this.raw(phase,path,init,creation);
     try { return await response.json(); } catch { throw fault(phase,"invalid-reply"); }
   }
-  private async json(phase:Phase,path:string,init:RequestInit={},creation?:CopyReceipt,onReply?:()=>void) {
-    const response = await this.raw(phase,path,init,creation,{onReply});
+  private async json(phase:Phase,path:string,init:RequestInit={},creation?:CopyReceipt,onReply?:()=>void,onSend?:()=>void) {
+    const response = await this.raw(phase,path,init,creation,{onReply,onSend});
     try { return apiResponse.parse(await response.json()); } catch { throw fault(phase,"invalid-reply"); }
   }
   private async ready(path:string,phase:Phase,id:string,operationId:string,entry?:CopyReceipt) {
@@ -230,6 +247,7 @@ export class TwelveLabs implements RecordingEngine {
         if (entry.entryState==="unknown") throw invalidLibraryReply();
       } else {
         if (value.status==="ready") return value;
+        if (value.status==="failed" || value.status==="canceled") throw new TwelveRefusal(phase,"invalid-reply");
         if (!value.status || !["pending","queued","processing"].includes(value.status)) throw fault(phase,"invalid-reply");
       }
       const left = this.indexWait.limitSeconds*1000-elapsed;
@@ -415,16 +433,28 @@ export class TwelveLabs implements RecordingEngine {
       }
     });
   }
-  private async analyze(role:"propose"|"grade",params:Record<string,unknown>,entry?:CopyReceipt,onReply?:()=>void) {
+  private async analyze(role:"propose"|"grade",params:Record<string,unknown>,entry?:CopyReceipt,onReply?:()=>void,candidateId?:string) {
     const asset = entry ? entry.assetId : this.library ? (await this.ensureLibrary()).assetId! : await (this.asset ??= this.upload());
     if (!asset) throw invalidLibraryReply();
     const source=entry ? {recordingSha256:entry.recordingSha256,sentSha256:entry.sentSha256,sentSpan:entry.sentSpan} : this.source();
     const receipt = await this.receipts.intent(source,role);
-    const response = await this.json(role,"/analyze/tasks",{method:"POST",
-      headers:{"Content-Type":"application/json","Idempotency-Key":receipt.operationId},
-      body:JSON.stringify({model_name:PEGASUS_MODEL,video:{type:"asset_id",asset_id:asset},custom_id:receipt.operationId,...params})},receipt,onReply);
-    const task = await this.receipts.created(receipt,response.task_id);
-    const done = await this.ready("/analyze/tasks/"+task,role,task,receipt.operationId);
+    const call = this.usageCalls?.logicalCall({engine:"twelvelabs", model:PEGASUS_MODEL,
+      pass: role === "grade" ? "detail" : "index", ...(candidateId && {candidateId})});
+    let finish: ReturnType<LogicalCall>;
+    let done: z.infer<typeof apiResponse>;
+    try {
+      const response = await this.json(role,"/analyze/tasks",{method:"POST",
+        headers:{"Content-Type":"application/json","Idempotency-Key":receipt.operationId},
+        body:JSON.stringify({model_name:PEGASUS_MODEL,video:{type:"asset_id",asset_id:asset},custom_id:receipt.operationId,...params})},
+      receipt,onReply,() => { finish = call?.(); });
+      const task = await this.receipts.created(receipt,response.task_id);
+      done = await this.ready("/analyze/tasks/"+task,role,task,receipt.operationId);
+      const usage = taskUsage(done.result?.usage);
+      finish?.({result:"reply", ...(usage && {usage})});
+    } catch (error) {
+      finish?.(error instanceof TwelveRefusal ? {result:"refused", ...(error.status && {status:error.status})} : {result:"no-reply"});
+      throw error;
+    }
     try {
       if (typeof done.result?.data !== "string") throw fault(role,"invalid-reply");
       return {data:JSON.parse(done.result.data),partial:!!done.error?.message};
@@ -477,7 +507,7 @@ export class TwelveLabs implements RecordingEngine {
     const responseSchema = toGeminiProviderSchema(schema);
     const result = await this.analyze("grade",{analysis_mode:"general",start_time:start,end_time:end,
       ...(images.length ? {prompt_v2:{input_text:prompt,media_sources:images}} : {prompt}),
-      response_format:{type:"json_schema",json_schema:responseSchema}},entry,onReply);
+      response_format:{type:"json_schema",json_schema:responseSchema}},entry,onReply,candidate.candidateId);
     omitBlankGradeFields(result.data, responseSchema);
     const validated = schema.safeParse(result.data);
     if (!validated.success || result.partial) throw fault("grade","invalid-reply");

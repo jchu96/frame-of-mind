@@ -223,12 +223,13 @@ async function execute(store: JobStore, record: JobRecord, flags: JobOptions, gr
     await seal(sealed);
     await authorize();
     const {GeminiVideoAnalyzer} = await import("../adapters/gemini.js");
-    const analyzer = new GeminiVideoAnalyzer(key, model, {jobTransport: transport}, flags.thinkingLevel);
+    const createAnalyzer = (_key: string, _options: unknown, usageCalls?: import("../domain/usage-calls.js").UsageCallRecorder) =>
+      new GeminiVideoAnalyzer(key, model, {jobTransport: transport, usageCalls}, flags.thinkingLevel);
     store.createResults(record);
     if (record.family === "transcribe") {
       const {transcribe} = await import("./transcribe.js");
       const exports = await transcribe({input: sealed, output, apiKey: key, model, retention: grant.retention, json: flags.transcriptJson,
-        signal: signal.signal}, {createAnalyzer: () => analyzer, probeDurationSeconds: async () => seconds, stdout() {}, stderr() {},
+        signal: signal.signal}, {createAnalyzer, probeDurationSeconds: async () => seconds, stdout() {}, stderr() {},
         ...(deps.withSourceRecording && {withSourceRecording:deps.withSourceRecording}), ...(deps.sleep && {sleep: deps.sleep}), ...(deps.extractAudioTrack && {extractAudioTrack: deps.extractAudioTrack})}, {scratchRoot: scratch, authorize});
       stagedFolder = output;
       receipt.outputs = exports.paths.map(path => basename(path));
@@ -236,13 +237,13 @@ async function execute(store: JobStore, record: JobRecord, flags: JobOptions, gr
     } else {
       const recipe = await withAnalysisDepth(await loadRecipe(flags.recipe!), "standard");
       const {AnalysisOrchestrator} = await import("./analyze.js");
-      const service = new AnalysisOrchestrator({withSourceRecording:deps.withSourceRecording, createAnalyzer: () => analyzer, createContextSource() {throw new Error("Unexpected context source.");},
+      const service = new AnalysisOrchestrator({withSourceRecording:deps.withSourceRecording, createAnalyzer, createContextSource() {throw new Error("Unexpected context source.");},
         probeDurationSeconds: async () => seconds});
       const result = await service.analyze({contextMode: "none", video: sealed, outputRoot: output, apiKey: key, model,
         recipe: recipe.recipe, recipeSha256: recipe.sha256, recipeRevision: recipe.revision, customRecipe: false, indexFps: recipe.indexFps,
         screenshots: false, calibrate: false, derivedTranscript: false, keepUpload: grant.retention === "provider", retention: grant.retention,
         expectedVideoSha256: record.digest, maxIncidents: 10, ...(flags.snap && {snapSettings: snapSettings()})},
-      {jobScratchRoot: scratch, signal: signal.signal, onFailurePublished(path) {
+      {jobScratchRoot: scratch, includeTokenUsage: true, signal: signal.signal, onFailurePublished(path) {
         stagedFolder = path; receipt.outputs = ["failure-manifest.json"];
       }, progress: {async report(event) {
         await authorize();

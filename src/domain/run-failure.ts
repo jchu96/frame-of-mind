@@ -1,3 +1,5 @@
+import { tokenUsageSchema } from "./token-usage.js";
+import { usageCallsSchema } from "./usage-calls.js";
 import { engineRunFields } from "./engine-receipts.js";
 import { engineItemsSchema, enginePlanSchema } from "./engine-plan.js";
 import { rangeFields } from "./range-fields.js";
@@ -51,6 +53,8 @@ const failureErrorSchema = z.strictObject({
 export const runFailureManifestSchema = z.strictObject({
   ...rangeFields.shape,
   ...engineRunFields,
+  tokenUsage: tokenUsageSchema.optional(),
+  usageCalls: usageCallsSchema.optional(),
   enginePlan:enginePlanSchema.optional(), engineItems:engineItemsSchema.optional(),
   schemaVersion: z.literal(1),
   toolVersion: z.string().min(1).max(120),

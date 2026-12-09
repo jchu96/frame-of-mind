@@ -38,16 +38,17 @@ export function registerTranscribe(program: Command, dependencies: Partial<Trans
       const cancel = () => controller.abort();
       process.on("SIGINT", cancel);
       const diagnostic = dependencies.stderr ?? (line => { process.stderr.write(line + "\n"); });
+      let tokensOnFailure: import("../domain/token-usage.js").TokenCounts | undefined;
       try {
         const config = cliSettings();
         const result = await transcribe({ ...flags, input, signal: controller.signal,
           apiKey: await config.providerKey() ?? "", model: flags.model ?? (config.setting("GEMINI_MODEL") || undefined) },
-          flags.json ? { ...dependencies, stdout: diagnostic } : dependencies);
+          {...dependencies, ...(flags.json && {stdout: diagnostic}), onFailureUsage: tokens => { tokensOnFailure = tokens; }});
         if (flags.json) {
           const { paths, model, language, adjustedCues, blankCues, retention, tokens, quietLines } = result;
           writeDocument({
             ...result.source, paths, model, language, segmentCount: result.segments.length, adjustedCues, blankCues,
-            quietLines, retention, ...(tokens && { tokens }),
+            quietLines, retention, ...(tokens && { tokens }), ...(result.usageCalls && {usageCalls: result.usageCalls}),
           }, dependencies.stdout);
         }
       } catch (caught) {
@@ -58,8 +59,9 @@ export function registerTranscribe(program: Command, dependencies: Partial<Trans
         // A consumer reads this line; it stays on standard error in both modes.
         diagnostic(`error: ${message}`);
         if (error instanceof TranscribeError && error.diagnostic) diagnostic(error.diagnostic);
+        if (tokensOnFailure && (error instanceof TranscribeCanceledError || controller.signal.aborted)) diagnostic(`tokens: ${JSON.stringify(tokensOnFailure)}`);
         if (flags.json) {
-          writeFailure(error, dependencies.stdout);
+          writeFailure(error, dependencies.stdout, tokensOnFailure && {tokens: tokensOnFailure});
           return;
         }
         process.exitCode = error instanceof TranscribeCanceledError || controller.signal.aborted ? 130 : humanFailureExit(error);

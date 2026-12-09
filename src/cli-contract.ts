@@ -33,11 +33,12 @@ function parserUsage(error: CommanderError) {
   return new UsageError(parserReasons[error.code] ?? "invalid-argument", error.message);
 }
 
-export function writeFailure(caught: unknown, write = stdoutLine) {
+export function writeFailure(caught: unknown, write = stdoutLine, extraDetails?: Record<string, unknown>) {
   const error = caught instanceof CommanderError ? parserUsage(caught) : caught;
   const code = faultCode(error);
   const preparation = preparationDetails(undefined,error);
-  const details = error instanceof ContractError ? error.details : undefined;
+  const original = error instanceof ContractError ? error.details : undefined;
+  const details = extraDetails ? {...original, ...extraDetails} : original;
   const document = failureDocument(code, preparation ? {...details, ...preparation} : details);
   if (error instanceof ContractError && error.message===shootFailureMessage) document.error.message=shootFailureMessage;
   if (code==="PROVIDER_REFUSED" && details?.reason==="index-failed") {

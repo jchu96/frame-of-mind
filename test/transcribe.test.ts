@@ -23,6 +23,7 @@ import { secondsToTimestamp, timestampToSeconds } from "../src/lib/time.js";
 import type { DerivedTranscriptionSegment } from "../src/domain/types.js";
 import { GeminiVideoAnalyzer } from "../src/adapters/gemini.js";
 import { GeminiHostedAnalysisProvider, resolveHostedTranscript } from "../apps/workflows/src/provider.js";
+import { UsageCallRecorder } from "../src/domain/usage-calls.js";
 import { expectOriginalLanguage, requestText } from "./helpers/transcription-request.js";
 
 vi.mock("../src/services/media-capabilities.js", () => ({ requireMedia: async () => {} }));
@@ -459,6 +460,7 @@ describe("original-language transcription", () => {
       });
       expect(report.tokens).toEqual({ promptTokens: 150, outputTokens: 15, totalTokens: 165 });
       expect(report.tokens).toEqual(analyzer.usageSnapshot());
+      expect(report.tokenUsage).toEqual(manifest.tokenUsage);
       expect(report.retention).toBe(retention);
       const line = `retention: ${retention}\n`;
       expect(stderr.mock.calls.filter(([chunk]) => chunk === line)).toHaveLength(1);
@@ -500,6 +502,20 @@ describe("output", () => {
       const f = await fixture(); if (fail) failAfterFirst(f); await cli(f);
       expect([...f.deps.stdout.mock.calls, ...f.deps.stderr.mock.calls].flat().join("\n")).not.toContain("ZEBRA-SENTINEL-LINE");
     }
+  });
+  it("includes each dispatched transcription window in its JSON reply", async () => {
+    const f = await fixture(10);
+    const command = new Command().exitOverride();
+    registerTranscribe(command, {...f.deps, createAnalyzer:(key, model, usageCalls) => {
+      const adapter = new GeminiVideoAnalyzer(key, model, {usageCalls, generateContent:async () => ({
+        text: JSON.stringify({segments:[cue(1,2,"held")]}), usageMetadata:{promptTokenCount:4,totalTokenCount:6},
+      })});
+      return {...f.analyzer, transcribe:adapter.transcribe.bind(adapter), usageSnapshot:adapter.usageSnapshot.bind(adapter),
+        upload:async()=>({name:"files/synthetic",uri:"https://example.test/file",mimeType:"audio/aac"})};
+    }});
+    await command.parseAsync(["transcribe", f.input, "--json"], {from:"user"});
+    const result = validateCliDocument("transcribe", f.deps.stdout.mock.lastCall![0]);
+    expect(result.usageCalls).toMatchObject([{call:1,attempt:1,engine:"gemini",pass:"transcript",result:"reply",usage:result.tokens}]);
   });
   it("reports retention before upload, measured totals and owned window starts", async () => {
     for (const [duration, retention, starts] of [[1500, "provider", [0, 600, 1200]], [10, "run", [0]]] as const) {
@@ -665,11 +681,11 @@ describe("validation", () => {
     for (const env of [undefined, "", "gemini-pro-latest"]) {
       vi.stubEnv("GEMINI_MODEL", env);
       const f = await fixture(10); await transcribe(f.options, f.deps);
-      expect(f.deps.createAnalyzer).toHaveBeenCalledExactlyOnceWith("test-key", env || DEFAULT_GEMINI_MODEL);
+      expect(f.deps.createAnalyzer).toHaveBeenCalledExactlyOnceWith("test-key", env || DEFAULT_GEMINI_MODEL, expect.any(UsageCallRecorder));
     }
     vi.stubEnv("GEMINI_MODEL", "gemini-pro-latest");
     const f = await fixture(10); await cli(f, ["--model", "gemini-test"]);
-    expect(f.deps.createAnalyzer).toHaveBeenCalledExactlyOnceWith("test-key", "gemini-test");
+    expect(f.deps.createAnalyzer).toHaveBeenCalledExactlyOnceWith("test-key", "gemini-test", expect.any(UsageCallRecorder));
   });
   it("an invalid --model makes zero uploads", async () => {
     const f = await fixture(); await cli(f, ["--model", "invalid/model"]);
@@ -702,6 +718,9 @@ describe("cancellation", () => {
     f.analyzer.transcribe.mockResolvedValueOnce([segment()]).mockImplementationOnce(async () => { process.emit("SIGINT"); return [segment()]; });
     await cli(f);
     expect(process.exitCode).toBe(130); expect(f.analyzer.transcribe).toHaveBeenCalledTimes(2);
+    expect(f.deps.stderr.mock.calls.filter(([line]) => line.startsWith("tokens:"))).toEqual([[
+      'tokens: {"promptTokens":12,"outputTokens":3,"totalTokens":15}',
+    ]]);
     expect(f.deps.stderr.mock.calls.filter(([line]) => line.startsWith("kept audio upload:"))).toHaveLength(2);
     expect(process.listenerCount("SIGINT")).toBe(original);
     await expectNoOutputs(f);
@@ -766,6 +785,9 @@ describe("reviewer supplementary probes", () => {
       if (fail) {
         expect(process.exitCode).toBe(fail === "offline" ? 20 : 1);
         expect(JSON.parse(f.deps.stdout.mock.lastCall![0])).toMatchObject({ error: {code: fail === "offline" ? "PROVIDER_UNREACHABLE" : "PROVIDER_REFUSED"} });
+        const document = validateCliDocument("transcribe", f.deps.stdout.mock.lastCall![0]);
+        expect(document.error.details.tokens).toEqual(f.analyzer.usageSnapshot());
+        expect(document.error.details).not.toHaveProperty("usageCalls");
         await expectNoOutputs(f);
       } else {
         for (const suffix of [".srt", "_speakers.txt", ".transcript.json"]) {

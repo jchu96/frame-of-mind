@@ -6,8 +6,9 @@ const tokenCountsSchema = z.strictObject({
   totalTokens: z.int().positive(),
 });
 
+export const usagePassSchema = z.enum(["transcript", "index", "detail", "calibration", "other"]);
 export const tokenUsageSchema = z.partialRecord(
-  z.enum(["transcript", "index", "detail", "calibration", "other"]),
+  usagePassSchema,
   tokenCountsSchema,
 );
 
