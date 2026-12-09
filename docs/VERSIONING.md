@@ -7,7 +7,7 @@ versions for durable schemas and prompts.
 
 | Surface | Current | Change rule |
 |---|---:|---|
-| CLI/package | `0.6.15` | Semantic Versioning |
+| CLI/package | `0.6.16` | Semantic Versioning |
 | `analysis.json` schema | CLI and local Studio: `4` (meeting), `5` (video-only). Hosted Studio: `2`, `3` | increment for breaking shape/meaning |
 | `manifest.json` schema | `2` (meeting), `3` (video-only) | increment for breaking provenance changes |
 | `times.json` sidecar | `2` (default), `3` (speech snapping) | increment for breaking shape/meaning |
@@ -15,7 +15,7 @@ versions for durable schemas and prompts.
 | prompt revision | `2026-08-11.1` | increment for material instruction changes |
 | built-in recipe ID | stable string | do not rename after release |
 
-A build that is not a release bundle prints its version with `+source` (for example `0.6.15+source`)
+A build that is not a release bundle prints its version with `+source` (for example `0.6.16+source`)
 in `--version`, `doctor`, the `version` document, run manifests and the local MCP server. A release
 bundle prints the plain version. Hosted Studio reports the plain version: its deploy is its release.
 A reader that parses the version must accept the `+source` build mark.
@@ -94,6 +94,7 @@ The [CLI and MCP contract](MCP_TOOLS.md) lists the current interfaces.
 - `v0.6.13` tags its release pull request's merge commit. A grading call that got no answer (no HTTP status, and the client recognised its own deadline or a network failure) is sent once more, inside the limit of five sends for one generation. A failed `generation_failed` row gains two optional fields, `provider` and `sends`; `attempts` keeps its meaning and still counts generations, not sends. Additive: a reader that refuses unknown fields on a failure row must allow the two.
 - `v0.6.14` tags its release pull request's merge commit. A transcript of a whole recording that has sound answers on the sound's own clock and does not read the picture: for a recording with a picture its bounds and source coverage are in samples where they were in frames or stream ticks, and a time in seconds from the file's start is unchanged. No schema version changes; the transcript documents already carried sample bounds for a sound-only recording. Three lines on stderr name a step that reads the whole file. Two bundled or locked packages move past advisories.
 - `v0.6.15` tags its release pull request's merge commit. When `analyze --recipe-file` refuses a recipe file, `error.details` for `invalid-recipe-file` gains `field`, `cause`, `otherIssues` and, for the four size causes, `limit` and `actual`; text mode prints one sentence in place of the validator's list. Contract version 1, additive: no field is removed or changes meaning, and the same files are accepted and refused as before.
+- `v0.6.16` tags its release pull request's merge commit. `manifest.json` and `failure-manifest.json` gain the optional `usageCalls` (every provider model request, in send order, with the provider's own usage), a failure manifest gains `tokenUsage`, `analyze --json` gains `tokenUsage`, `transcribe --json` gains `usageCalls`, and the error details of both gain `tokens` when anything was measured. Contract version 1, additive: no field is removed or changes meaning, and manifest schema versions are unchanged.
 - `v0.3.0` has no tag or GitHub release.
 
 ## Model and dependency updates
