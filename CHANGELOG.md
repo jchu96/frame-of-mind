@@ -25,8 +25,11 @@ A release for one fault: **a finding lost on the last second of its window.** Th
 
 ### What was run, and what was not
 
-- The release owner ran the merged change on made-up films, with no real recordings: 9 runs, 137 candidates. None was lost and every run was `complete`, so on those films no candidate was lost after a second attempt.
-- Not run here: the consumer's own bench films, or a recording from the field.
+- The release owner ran both versions on two made-up one-minute films, with no real recordings, using a recipe that asks for many short moments.
+- 0.6.17: 18 runs, 239 candidates, 1 lost (`evidence_out_of_range`, `attempts: 1`).
+- This change: 12 runs, 185 candidates, none lost, every run `complete`.
+- These films trigger the fault about once in 240 candidates, so the figures show that the corrected request breaks nothing, not how much the change recovers. No regenerated reply was seen in these runs; the regeneration is proven by the tests with a stand-in engine.
+- Not run here: a recording from the field.
 
 ## [0.6.17] - 2026-12-09
 
