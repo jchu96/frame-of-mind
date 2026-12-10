@@ -7,7 +7,7 @@ import { mediaRequestStarted, preparationDetails, uploadMedia, withMediaTransfer
 import { recordingIdentity, readCandidates, type Candidate, type CandidatesDocument } from "../domain/candidates.js";
 import { loadCandidatesFile } from "../adapters/candidates-file.js";
 import { measurementSearch, measurementWindow, proposalEdges, resolveEdges } from "../domain/proposal-edges.js";
-import { latestPosition, placementWindow, proposalWindow } from "./proposal-windows.js";
+import { latestPosition, placementWindow, proposalWindow, windowOutsideRecording } from "./proposal-windows.js";
 import { rangeTranscript } from "./range-context.js";
 import { rangeUsage, type RangeRequest } from "../domain/range-clock.js";
 import { type Bound, boundIndex, boundMillis, humanTime, modelBound, modelSpan, sourceBound, spanContainsBound } from "../domain/source-bound.js";
@@ -319,6 +319,7 @@ export interface AnalysisVideoAnalyzer {
     derivedTranscript?: string,
     runNotes?: readonly RunNote[],
     ranged?: boolean,
+    outside?: (moment: IndexedMoment) => boolean,
   ): Promise<AnalysisIndex>;
   interrogate(
     file: GeminiFile,
@@ -1130,14 +1131,17 @@ export class AnalysisOrchestrator {
         }, async (span) => {
           const usageBefore = usageCountsOf(analyzer);
           try {
-            const hints: [notes?: readonly RunNote[], ranged?: boolean] = ranged ? [options.runNotes, true] : options.runNotes?.length ? [options.runNotes] : [];
+            const outside = plan.used!.proposer.engine === "gemini" && (sourceClock.observedEnd !== undefined || duration !== undefined)
+              ? (moment: IndexedMoment) => windowOutsideRecording(moment, sourceClock, duration) : undefined;
             const indexed = await adapterFor("proposer").propose(
               indexMeeting,
               options.recipe,
               plan.reason && queries.length ? [options.focus,...queries].filter(Boolean).join("\n") : options.focus,
               indexFps,
               derivedTranscript,
-              ...hints,
+              options.runNotes,
+              ranged || undefined,
+              outside,
             );
             span.setAttributes({
               "frame_of_mind.candidates_indexed": indexed.index.moments.length,

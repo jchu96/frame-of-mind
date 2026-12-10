@@ -1,4 +1,6 @@
 import { JobProviderTransport } from "../src/adapters/job-provider-transport.js";
+import { RangeClock } from "../src/domain/range-clock.js";
+import { windowOutsideRecording } from "../src/services/proposal-windows.js";
 import { expectOriginalLanguage } from "./helpers/transcription-request.js";
 import { Readable } from "node:stream";
 import { ApiError, FileState } from "@google/genai";
@@ -1740,4 +1742,79 @@ it("released-deep-index-request and standard first pass match pre-branch main by
     "ec1e8b14137a63c474c5e1c7de862d32b39c527090e383c4ea93d36d2c78b049", // standard
     "423c3d7112acf608e6484daafaec2a1dd8e67f4c1b14b33af6802bcfaa8b270a", // deep
   ]);
+});
+
+describe("first-pass moments outside the recording", () => {
+  const clock = RangeClock.resolve({unit:"frames", rate:{num: 2, den: 1}, length:121n}, {});
+  const reply = (...times: [string, string][]) => ({
+    ...validVideoOnlyIndexResponse,
+    moments: times.map(([start, end]) => ({...validIndexResponse.moments[0]!, start, end})),
+  });
+  const past = reply(["00:01:00", "00:01:02"], ["00:01:04", "00:01:06"]);
+  const sound = reply(["00:00:01", "00:00:02"], ["00:00:07", "00:00:08"]);
+  const job = () => new JobProviderTransport(2, 16, "provider", () => {}, () => { throw new Error("unexpected upload"); });
+
+  function fixture(replies: unknown[], duration?: number, jobTransport?: JobProviderTransport) {
+    const requests: GenerateContentParameters[] = [];
+    const analyzer = new GeminiVideoAnalyzer("fixture", "gemini-test", {
+      jobTransport,
+      generateContent: async parameters => {
+        requests.push(parameters);
+        return {text:JSON.stringify(replies[requests.length - 1])};
+      },
+    });
+    const run = () => analyzer.index(activeFile, undefined, recipe, undefined, undefined, undefined, undefined, undefined,
+      duration === undefined ? undefined : moment => windowOutsideRecording(moment, clock, duration));
+    return {run, requests};
+  }
+
+  it("repairs equal-end and past-end starts and returns every corrected moment", async () => {
+    const {run, requests} = fixture([past, sound], 60);
+    await expect(run()).resolves.toEqual(sound);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.config?.systemInstruction).toContain("moments.0.start (custom)");
+    expect(requests[1]?.config?.systemInstruction).toContain("moments.1.start (custom)");
+  });
+
+  it("returns the second reply when only past-end starts remain", async () => {
+    const {run, requests} = fixture([past, past], 60);
+    await expect(run()).resolves.toEqual(past);
+    expect(requests).toHaveLength(2);
+  });
+
+  it("rejects a second reply with a past-end start and a reversed window", async () => {
+    const mixed = reply(["00:01:01", "00:01:02"], ["00:00:05", "00:00:04"]);
+    const {run} = fixture([past, mixed], 60);
+    await expect(run()).rejects.toMatchObject({code:"schema_validation", attempts:2, cause:{windowOutsideRecordingOnly:false}});
+  });
+
+  it("returns past-end job moments after one call", async () => {
+    const {run, requests} = fixture([past], 60, job());
+    await expect(run()).resolves.toEqual(past);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("accepts the original reply when no length predicate is supplied", async () => {
+    const {run, requests} = fixture([past]);
+    await expect(run()).resolves.toEqual(past);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("keeps starts before whole and fractional ends", async () => {
+    for (const [duration, start] of [[60, "00:00:59"], [60.5, "00:01:00"]] as const) {
+      const inside = reply([start, "00:01:02"]);
+      const {run, requests} = fixture([inside], duration);
+      await expect(run()).resolves.toEqual(inside);
+      expect(requests).toHaveLength(1);
+    }
+  });
+
+  it("repairs a noncanonical start beside a past-end moment", async () => {
+    const mixed = reply(["00:00:01.5", "00:00:03"], ["00:01:01", "00:01:02"]);
+    const {run, requests} = fixture([mixed, sound], 60);
+    await expect(run()).resolves.toEqual(sound);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.config?.systemInstruction).toContain("moments.0.start (custom)");
+    await expect(fixture([mixed], 60, job()).run()).rejects.toMatchObject({windowOutsideRecordingOnly:false});
+  });
 });

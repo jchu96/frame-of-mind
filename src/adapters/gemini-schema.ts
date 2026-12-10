@@ -25,6 +25,11 @@ export interface GeminiProviderSchema {
 export class GeminiResponseValidationError extends CandidateAnalysisError {
   override readonly name: string = "GeminiResponseValidationError";
   readonly #evidenceRangeOnly: boolean;
+  readonly #windowOutsideRecordingOnly: boolean;
+
+  get windowOutsideRecordingOnly(): boolean {
+    return this.#windowOutsideRecordingOnly;
+  }
 
   get evidenceRangeOnly(): boolean {
     return this.#evidenceRangeOnly;
@@ -36,9 +41,11 @@ export class GeminiResponseValidationError extends CandidateAnalysisError {
     issues: readonly CandidateValidationIssue[] = [],
     attempts: 1 | 2 = 1,
     evidenceRangeOnly = false,
+    windowOutsideRecordingOnly = false,
   ) {
     super({ code, attempts, ...(issues.length ? { issues: [...issues] } : {}) }, label);
     this.#evidenceRangeOnly = evidenceRangeOnly;
+    this.#windowOutsideRecordingOnly = windowOutsideRecordingOnly;
   }
 }
 
@@ -69,6 +76,8 @@ export function parseGeminiJson<T>(
     const allIssues = result.error.issues;
     const first = allIssues[0];
     const evidenceRangeOnly = allIssues.length === 1 && first?.code === "custom" && first.params?.evidenceRange === true;
+    const windowOutsideRecordingOnly = allIssues.length > 0 && allIssues.every(issue =>
+      issue.code === "custom" && issue.params?.windowOutsideRecording === true);
     const issues = allIssues.slice(0, 3).map((issue) => ({
       path: sanitizeIssuePath(issue.path),
       code: sanitizeIssueCode(issue.code),
@@ -79,6 +88,7 @@ export function parseGeminiJson<T>(
       issues,
       1,
       evidenceRangeOnly,
+      windowOutsideRecordingOnly,
     );
   }
   return result.data;

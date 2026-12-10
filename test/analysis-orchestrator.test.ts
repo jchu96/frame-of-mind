@@ -242,6 +242,9 @@ describe("AnalysisOrchestrator", () => {
       undefined,
       0.5,
       undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
     );
     expect(fixture.analyzer.interrogate).toHaveBeenCalledWith(
       expect.any(Object),
@@ -322,6 +325,9 @@ describe("AnalysisOrchestrator", () => {
       undefined,
       0.5,
       derivedLine,
+      undefined,
+      undefined,
+      expect.any(Function),
     );
     expect(analyzer.interrogate).toHaveBeenCalledWith(
       expect.any(Object),
@@ -417,6 +423,9 @@ describe("AnalysisOrchestrator", () => {
       undefined,
       0.5,
       stitched,
+      undefined,
+      undefined,
+      expect.any(Function),
     );
     expect(result.manifest.derivedTranscript).toMatchObject({ origin: "gemini-audio" });
   });
@@ -480,6 +489,9 @@ describe("AnalysisOrchestrator", () => {
       undefined,
       0.5,
       "[00:00:02] Speaker 1: Recovered window.",
+      undefined,
+      undefined,
+      expect.any(Function),
     );
     const retryWarning = events.find((event) =>
       event.kind === "warning" && event.message.includes("retrying once"),
@@ -539,6 +551,9 @@ describe("AnalysisOrchestrator", () => {
       undefined,
       0.5,
       undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
     );
     const warning = events.find((event) =>
       event.kind === "warning"
@@ -641,6 +656,9 @@ describe("AnalysisOrchestrator", () => {
       undefined,
       0.5,
       undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
     );
   });
 
@@ -676,6 +694,9 @@ describe("AnalysisOrchestrator", () => {
       undefined,
       0.5,
       derivedLine,
+      undefined,
+      undefined,
+      expect.any(Function),
     );
     expect(analyzer.interrogate).toHaveBeenCalledWith(
       expect.any(Object),
@@ -887,6 +908,9 @@ describe("AnalysisOrchestrator", () => {
       undefined,
       0.5,
       undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
     );
   });
 
@@ -973,6 +997,9 @@ describe("AnalysisOrchestrator", () => {
       undefined,
       1,
       undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
     );
     expect(result.manifest.analysis.indexFps).toBe(1);
   });

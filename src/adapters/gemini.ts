@@ -133,6 +133,17 @@ const videoOnlyIndexSchema = z.object({
   moments: z.array(indexedMomentSchema).max(1_000),
 }).strict();
 
+function indexReplySchema<T extends { moments: IndexedMoment[] }>(schema: z.ZodType<T>, outside?: (moment: IndexedMoment) => boolean) {
+  if (!outside) return schema;
+  return schema.superRefine((reply, ctx) => {
+    for (const [i, moment] of reply.moments.entries()) {
+      if (!isCanonicalTimestamp(moment.start) || !isCanonicalTimestamp(moment.end)) continue;
+      if (outside(moment)) ctx.addIssue({code:"custom", path:["moments", i, "start"],
+        params:{windowOutsideRecording:true}, message:"Moment lies outside the recording."});
+    }
+  });
+}
+
 const transcriptionTimestamp = z.preprocess(
   normalizeShortTimestamp,
   z.string().regex(/^\d{2,}:[0-5]\d:[0-5]\d$/),
@@ -411,6 +422,7 @@ export class GeminiVideoAnalyzer {
     derivedTranscript?: string,
     runNotes?: readonly RunNote[],
     ranged = false,
+    outside?: (moment: IndexedMoment) => boolean,
   ): Promise<{
     isRelevantCall: boolean;
     matchNotes: string;
@@ -486,7 +498,7 @@ export class GeminiVideoAnalyzer {
           responseMimeType: "application/json",
           responseJsonSchema: toGeminiProviderSchema(videoOnlyIndexSchema),
         },
-      }, "index", videoOnlyIndexSchema, "Gemini video-only index response");
+      }, "index", indexReplySchema(videoOnlyIndexSchema, outside), "Gemini video-only index response", false, undefined, videoOnlyIndexSchema);
     }
     return this.generateStructured({
       model: this.model,
@@ -542,7 +554,7 @@ export class GeminiVideoAnalyzer {
         responseMimeType: "application/json",
         responseJsonSchema: toGeminiProviderSchema(meetingIndexSchema),
       },
-    }, "index", meetingIndexSchema, "Gemini index response");
+    }, "index", indexReplySchema(meetingIndexSchema, outside), "Gemini index response", false, undefined, meetingIndexSchema);
   }
 
   async interrogate(
@@ -896,6 +908,7 @@ export class GeminiVideoAnalyzer {
     label: string,
     usesDetailStills = false,
     candidateId?: string,
+    unrefinedIndex?: z.ZodType<T>,
   ): Promise<T> {
     const call = this.logicalCall(phase === "transcribe" ? "transcript" : phase, candidateId);
     const response = await this.generate(parameters, phase, call);
@@ -904,6 +917,7 @@ export class GeminiVideoAnalyzer {
     } catch (error) {
       if (!(error instanceof GeminiResponseValidationError)) throw error;
       if (this.jobTransport) {
+        if (unrefinedIndex && error.windowOutsideRecordingOnly) return parseGeminiJson(response.text, unrefinedIndex, label);
         if (phase === "detail" && error.evidenceRangeOnly) {
           throw new CandidateAnalysisError({ code: "evidence_out_of_range", attempts: 1 });
         }
@@ -924,6 +938,9 @@ export class GeminiVideoAnalyzer {
       try {
         return parseGeminiJson(repaired.text, schema, label);
       } catch (repairError) {
+        if (unrefinedIndex && repairError instanceof GeminiResponseValidationError && repairError.windowOutsideRecordingOnly) {
+          return parseGeminiJson(repaired.text, unrefinedIndex, label);
+        }
         if (phase === "detail" && repairError instanceof GeminiResponseValidationError && repairError.evidenceRangeOnly) {
           throw new CandidateAnalysisError({ code: "evidence_out_of_range", attempts: 2 });
         }

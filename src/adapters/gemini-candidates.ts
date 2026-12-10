@@ -2,11 +2,14 @@ import { modelProposalSpan, recordingIdentity, type Candidate, type CandidatesDo
 import type { RangeClock } from "../domain/range-clock.js";
 import type { IndexedMoment } from "../domain/types.js";
 import { boundIndex } from "../domain/source-bound.js";
+import { windowOutsideRecording } from "../services/proposal-windows.js";
 
 /** Bind the validated whole-second response to the original source and the sent window. */
-export function geminiCandidates(moments: readonly IndexedMoment[], model: string, clock: RangeClock, digest: string): CandidatesDocument {
+export function geminiCandidates(moments: readonly IndexedMoment[], model: string, clock: RangeClock, digest: string,
+  outside = (moment: IndexedMoment) => windowOutsideRecording(moment, clock)): CandidatesDocument {
   const candidates: Candidate[] = [];
   for (const [ordinal, moment] of moments.entries()) {
+    if (outside(moment)) continue;
     const span = modelProposalSpan(clock, moment);
     if (!span) continue;
     candidates.push({
@@ -26,7 +29,7 @@ export function geminiEnginePorts(analyzer: import("../services/analyze.js").Ana
     media:analyzer,
     async propose(clock: RangeClock, digest: string, ...args: Parameters<typeof analyzer.index>) {
       const index = await analyzer.index(...args);
-      const document = geminiCandidates(index.moments,analyzer.model,clock,digest);
+      const document = geminiCandidates(index.moments,analyzer.model,clock,digest,args[8]);
       const metadata = new Map(index.moments.map((window,i) => [`gemini-${i+1}`,window]));
       return {index,document,metadata};
     },
