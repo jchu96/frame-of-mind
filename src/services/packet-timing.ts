@@ -23,14 +23,14 @@ export async function readPacketTiming(read: () => Promise<string>, signal?: Abo
   }
   const pts: (number | undefined)[] = [];
   const streams: Record<string, string>[] = [];
-  const frames: {pts?: number | string; duration?: number | string; pkt_duration?: number | string}[] = [];
+  const frames: {pts?: number | string; duration?: number | string; packetDuration?: number | string}[] = [];
   for (const row of raw.split("\n")) {
     if (!row) continue;
     const [section, ...columns] = row.split("|side_data", 1)[0]!.split("|");
     const fields = Object.fromEntries(columns.map(column => column.split("=", 2)));
     if (section === "packet") pts.push(wholeTick(fields.pts));
     if (section === "frame") frames.push({pts: decodedTick(fields.pts), duration: decodedTick(fields.duration ?? fields.pkt_duration),
-      ...(fields.pkt_duration !== undefined && {pkt_duration: decodedTick(fields.pkt_duration)})});
+      ...(fields.pkt_duration !== undefined && {packetDuration: decodedTick(fields.pkt_duration)})});
     if (section === "stream") streams.push(fields);
   }
   const tick = parseFrameTick(streams[0]?.time_base);

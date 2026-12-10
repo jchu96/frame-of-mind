@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli-contract.js";
 import { registerMedia } from "../src/commands/media.js";
 import { parseStillTime } from "../src/domain/clock.js";
+import { ContractError } from "../src/domain/contract-error.js";
 import * as capabilities from "../src/services/media-capabilities.js";
 import { mediaHelper } from "../src/services/media-helpers.js";
 import * as media from "../src/services/media-tools.js";
@@ -180,4 +181,16 @@ it("accepts elapsed analysis stamps and rejects malformed still times", () => {
   for (const text of ["1:02:03", "01:60:00", "00:00:00.1234", "-1", "1.0\n"]) {
     expect(() => parseStillTime(text)).toThrow("Accepted --at forms");
   }
+});
+
+it("propagates a failed scan before choosing a timing grid", async () => {
+  const {input, calls} = await reports([]);
+  const header = calls.getMockImplementation()!;
+  calls.mockImplementation(async (tool, args, options) => {
+    if (args.includes("-count_frames")) throw new ContractError("DECODE_FAILED", "ffprobe timed out.");
+    return header(tool, args, options);
+  });
+  await expect(mediaHelper("frame", input, {at: "30f", output: file("timeout.jpg")})).rejects.toMatchObject({
+    code: "DECODE_FAILED", message: "ffprobe timed out.", details: {frameTiming: {varying: null, unread: "scan limit"}}});
+  expect(calls.mock.calls.some(([tool]) => tool === "ffmpeg")).toBe(false);
 });

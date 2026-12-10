@@ -20,7 +20,7 @@ function choosePicture({frames, tick}: TickVideo, ms: bigint) {
     throw new ContractError("DECODE_FAILED", "Two picture frames share one time stamp, so frame cannot place a still on this clip.");
   }
   const last = pictures[pictures.length - 1]!;
-  const duration = [last.frame.duration, last.frame.pkt_duration].map(value => BigInt(value ?? 0)).find(n => n > 0n) ?? 1n;
+  const duration = [last.frame.duration, last.frame.packetDuration].map(value => BigInt(value ?? 0)).find(n => n > 0n) ?? 1n;
   const instant = ms * BigInt(tick.den);
   const unit = BigInt(tick.num) * 1000n;
   if (instant >= (last.pts + duration) * unit) throw new ContractError("INVALID_INPUT", "Frame lies outside the decoded video.");
