@@ -2524,6 +2524,50 @@ describe("detail", () => {
 });
 
 describe("clip guard", () => {
+  async function nineMoments(corrected: boolean) {
+    const { GeminiVideoAnalyzer } = await import("../src/adapters/gemini.js");
+    const { secondsToTimestamp } = await import("../src/lib/time.js");
+    const f = await createFixture();
+    const moments = (repair: boolean) => Array.from({length:9}, (_, i) => {
+      const start = i === 3 || repair ? i : 60 + i;
+      return {...indexResult().moments[0]!, start:secondsToTimestamp(start), end:secondsToTimestamp(start + 1)};
+    });
+    const response = (repair: boolean) => ({text:JSON.stringify({...indexResult(), moments:moments(repair)})});
+    const send = vi.fn().mockResolvedValueOnce(response(false)).mockResolvedValueOnce(response(corrected));
+    const proposer = new GeminiVideoAnalyzer("fixture", "gemini-test", {generateContent:send});
+    f.analyzer.interrogate.mockResolvedValue({...detailResult(), evidence:undefined});
+    const service = new AnalysisOrchestrator({createContextSource:() => f.context,
+      createAnalyzer:() => ({...f.analyzer, index:proposer.index.bind(proposer)}),
+      withSourceRecording:fixtureSource(() => 60), probeDurationSeconds:async () => 60, extractScreenshot:async () => false});
+    const run = await service.analyze({...f.options, maxIncidents:9});
+    expect(send).toHaveBeenCalledTimes(2);
+    return {run, grades:f.analyzer.interrogate, original:moments(false)};
+  }
+
+  it("records eight ungraded moments and explains partial coverage after repair", async () => {
+    const {run, grades, original} = await nineMoments(false);
+    expect(grades).toHaveBeenCalledTimes(1);
+    const stored = JSON.parse(await readFile(join(run.directory, "analysis-outcome.json"), "utf8"));
+    const setAside = original.flatMap(({start, end}, i) => i === 3 ? [] : [{ordinal:i + 1, code:"window_outside_recording", start, end}]);
+    expect(stored).toMatchObject({status:"partial", candidates:{indexed:9, outOfRange:8, validated:1}});
+    expect(stored.setAside).toEqual(setAside);
+    const { printAnalysisSummary } = await import("../src/cli-main.js");
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      printAnalysisSummary(run);
+      expect(output.mock.calls[0]?.[0]).toBe("Interrogated 1 of 9 indexed candidates; 8 out of range (8 stated past the end of the recording, so the run is partial).\n");
+    } finally { output.mockRestore(); }
+    const reason = "8 indexed candidate(s) were stated past the end of the recording and were never graded; their numbers and stated times are in ";
+    expect(await readFile(join(run.directory, "analysis.md"), "utf8")).toContain("> " + reason + "`analysis-outcome.json`.");
+    expect(await readFile(join(run.directory, "report.html"), "utf8")).toContain(reason + "<code>analysis-outcome.json</code>.");
+  });
+
+  it("grades all nine corrected moments and reports complete coverage", async () => {
+    const {run, grades} = await nineMoments(true);
+    expect(grades).toHaveBeenCalledTimes(9);
+    expect(run.outcome).toMatchObject({status:"complete", candidates:{indexed:9, validated:9, outOfRange:0}});
+    expect(run.outcome).not.toHaveProperty("setAside");
+  });
   async function clipFixture(duration: number | undefined = 2100) {
     const fixture = await createFixture();
     const { secondsToTimestamp } = await import("../src/lib/time.js");
@@ -2549,9 +2593,9 @@ describe("clip guard", () => {
     expect(f.analyzer.interrogate).toHaveBeenCalledTimes(17);
     console.log("K16 candidates:", JSON.stringify(result.outcome.candidates));
   });
-  it("a clean clip run with out-of-range candidates reports complete with outOfRange 36", async () => {
+  it("a clean clip run with past-end candidates reports partial with outOfRange 36", async () => {
     const f = await clipFixture(); const result = await f.orchestrator.analyze(f.options);
-    expect(result.outcome.status).toBe("complete"); expect(result.outcome.failures).toEqual([]); expect(result.outcome.candidates.outOfRange).toBe(36);
+    expect(result.outcome.status).toBe("partial"); expect(result.outcome.failures).toEqual([]); expect(result.outcome.candidates.outOfRange).toBe(36);
     const { printAnalysisSummary } = await import("../src/cli-main.js"); const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     try { printAnalysisSummary(result); expect(String(output.mock.calls[0]![0])).toContain("36 out of range"); } finally { output.mockRestore(); }
   });
@@ -3114,6 +3158,34 @@ describe("engine answers", () => {
     id,start,end,basis:{start:"model",end:"model"},precisionMs:{start:1000,end:1000},
     proposedBy:{engine:"finder",model:null},label:"Movement",reason:"Visible motion",chain:[],
   });
+  it("records file rows outside the requested range without reducing coverage", async () => {
+    const {RangeClock} = await import("../src/domain/range-clock.js");
+    const f = await createFixture();
+    const bounds = {from:"2", to:"18"};
+    const clock = RangeClock.resolve({unit:"frames", length:500n, rate:{num:25, den:1}}, bounds);
+    const rows = [row("after", 450, 500), row("inside", 75, 100), row("before", 0, 50)];
+    f.analyzer.interrogate.mockResolvedValue({...detailResult(), evidence:undefined});
+    const service = new AnalysisOrchestrator({createContextSource:() => f.context, createAnalyzer:() => f.analyzer,
+      withSourceRecording:fixtureSource(() => 20), extractScreenshot:async () => false});
+    const run = await service.analyze({...await fileOptions(f, clock, rows), ...bounds});
+    expect(run.outcome).toMatchObject({status:"complete", candidates:{outOfRange:2, validated:1}, setAside:[
+      {ordinal:1, candidateId:"after", startCount:"450", endCount:"500", code:"window_outside_range"},
+      {ordinal:3, candidateId:"before", startCount:"0", endCount:"50", code:"window_outside_range"},
+    ]});
+  });
+
+  it("records file rows beyond the probed duration as past the recording", async () => {
+    const {RangeClock} = await import("../src/domain/range-clock.js");
+    const f = await createFixture();
+    const clock = RangeClock.resolve({unit:"frames", length:500n, rate:{num:25, den:1}}, {});
+    const service = new AnalysisOrchestrator({createContextSource:() => f.context, createAnalyzer:() => f.analyzer,
+      withSourceRecording:fixtureSource(() => 20), probeDurationSeconds:async () => 10, extractScreenshot:async () => false});
+    const run = await service.analyze(await fileOptions(f, clock, [row("later", 250, 275)]));
+    expect(run.outcome).toMatchObject({status:"partial", candidates:{outOfRange:1, validated:0}, setAside:[
+      {ordinal:1, candidateId:"later", startCount:"250", endCount:"275", code:"window_outside_recording"},
+    ]});
+  });
+
   it("inside-outside-equivalence grades the validated document and writes identical claims on both routes", async () => {
     const {RangeClock} = await import("../src/domain/range-clock.js");
     const f = await createFixture();

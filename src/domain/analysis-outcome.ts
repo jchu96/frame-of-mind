@@ -2,7 +2,7 @@ import { engineReason } from "./engine-plan.js";
 import { faultExits, type FaultCode } from "./contract-error.js";
 import { actorSchema, candidateSchema, type Actor, type Candidate } from "./candidates.js";
 import { proposalEdgesSchema, type ProposalEdges } from "./proposal-edges.js";
-import { exactSpanSchema, humanTime } from "./source-bound.js";
+import { exactSpanSchema, humanTime, indexSchema } from "./source-bound.js";
 import { z } from "zod";
 import { runIdSchema, timestampSchema } from "./schemas.js";
 import { timestampToSeconds } from "../lib/time.js";
@@ -79,10 +79,44 @@ const outcome1 = outcomeBase.extend({schemaVersion:z.literal(1), failures:z.arra
 // A file can supply more rows than the 1,000 grading slots. These three
 // counters describe its input array, whose maximum length in JS is 2^32 - 1.
 const inputRowCount = z.int().min(0).max(2 ** 32 - 1);
-const outcome2 = outcomeBase.extend({schemaVersion:z.literal(2), proposalIncomplete:z.literal(true).optional(), candidates:outcomeBase.shape.candidates.extend({
+const setAsideFields = {ordinal:z.int().positive(), code:z.enum(["window_outside_recording", "window_outside_range"])};
+export const setAsideEntrySchema = z.union([
+  z.strictObject({...setAsideFields, start:timestampSchema, end:timestampSchema}),
+  z.strictObject({...setAsideFields, candidateId:z.string().min(1), startCount:indexSchema, endCount:indexSchema}),
+]);
+export type SetAsideEntry = z.infer<typeof setAsideEntrySchema>;
+
+export function coverageStatus(failed: number, validated: number, omitted: number, incomplete?: boolean, setAside?: SetAsideEntry[]) {
+  if (failed > 0 && validated === 0) return "failed";
+  if (failed > 0 || omitted > 0 || incomplete || setAside?.some(entry => entry.code === "window_outside_recording")) return "partial";
+  return "complete";
+}
+
+export function pastEndCount(outcome?: AnalysisOutcome) {
+  return outcome?.schemaVersion === 2 ? outcome.setAside?.filter(entry => entry.code === "window_outside_recording").length ?? 0 : 0;
+}
+
+export function pastEndReason(count: number, artifact: string) {
+  return `${count} indexed candidate(s) were stated past the end of the recording and were never graded; their numbers and stated times are in ${artifact}`;
+}
+
+const outcome2 = outcomeBase.extend({schemaVersion:z.literal(2), setAside:z.array(setAsideEntrySchema).optional(), proposalIncomplete:z.literal(true).optional(), candidates:outcomeBase.shape.candidates.extend({
   indexed:inputRowCount, omittedByLimit:inputRowCount, outOfRange:inputRowCount.optional(),
 }), failures:z.array(exactFailureSchema).max(1000)});
 export const analysisOutcomeSchema = z.discriminatedUnion("schemaVersion", [outcome1, outcome2]).superRefine((value, context) => {
+  const setAside = value.schemaVersion === 2 ? value.setAside : undefined;
+  if (setAside) {
+    if (setAside.length !== (value.candidates.outOfRange ?? 0)) {
+      context.addIssue({code:"custom", path:["setAside"], message:"Set-aside records must match the out-of-range count."});
+    }
+    let previous = 0;
+    for (const [i, {ordinal}] of setAside.entries()) {
+      if (ordinal <= previous || ordinal > value.candidates.indexed) {
+        context.addIssue({code:"custom", path:["setAside", i, "ordinal"], message:"Expected unique indexed ordinals in first-pass order."});
+      }
+      previous = ordinal;
+    }
+  }
   if (value.candidates.selected + value.candidates.omittedByLimit + (value.candidates.outOfRange ?? 0) !== value.candidates.indexed) {
     context.addIssue({
       code: "custom",
@@ -132,11 +166,8 @@ export const analysisOutcomeSchema = z.discriminatedUnion("schemaVersion", [outc
   // "complete" is a coverage claim, not just a validation claim: a run that
   // silently dropped indexed candidates to the moment limit must not report
   // itself complete (that lie cost a real episode its back half, 2026-08-24).
-  const expectedStatus = value.candidates.failed > 0 && value.candidates.validated === 0
-    ? "failed"
-    : value.candidates.failed > 0 || value.candidates.omittedByLimit > 0 || (value.schemaVersion === 2 && value.proposalIncomplete)
-      ? "partial"
-      : "complete";
+  const expectedStatus = coverageStatus(value.candidates.failed, value.candidates.validated, value.candidates.omittedByLimit,
+    value.schemaVersion === 2 && value.proposalIncomplete, setAside);
   if (value.status !== expectedStatus) {
     context.addIssue({
       code: "custom",

@@ -27,9 +27,10 @@ export function geminiCandidates(moments: readonly IndexedMoment[], model: strin
 export function geminiEnginePorts(analyzer: import("../services/analyze.js").AnalysisVideoAnalyzer): import("../services/analyze.js").AnalysisEnginePorts {
   return {
     media:analyzer,
-    async propose(clock: RangeClock, digest: string, ...args: Parameters<typeof analyzer.index>) {
-      const index = await analyzer.index(...args);
-      const document = geminiCandidates(index.moments,analyzer.model,clock,digest,args[8]);
+    async propose(clock, digest, file, meeting, recipe, focus, fps, transcript, notes, ranged,
+      outside = clock.observedEnd === undefined ? undefined : moment => windowOutsideRecording(moment, clock)) {
+      const index = await analyzer.index(file, meeting, recipe, focus, fps, transcript, notes, ranged, outside);
+      const document = geminiCandidates(index.moments,analyzer.model,clock,digest,outside);
       const metadata = new Map(index.moments.map((window,i) => [`gemini-${i+1}`,window]));
       return {index,document,metadata};
     },

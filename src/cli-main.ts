@@ -1,3 +1,4 @@
+import { pastEndCount } from "./domain/analysis-outcome.js";
 import { requireShootRoute, shootFailureMessage } from "./services/shoot-search.js";
 import { libraryName, RecordingLibrary } from "./services/recording-library.js";
 import { evidenceKind } from "./domain/engine-receipts.js";
@@ -681,10 +682,12 @@ program
   );
 
 export function printAnalysisSummary(result: AnalyzeResult, stream: NodeJS.WritableStream = process.stdout): void {
+  const pastEnd = pastEndCount(result.outcome);
   const { selected, indexed, omittedByLimit, outOfRange } = result.outcome.candidates;
   stream.write(
     `Interrogated ${selected} of ${indexed} indexed candidates` +
     (outOfRange ? `; ${outOfRange} out of range` : "") +
+    (pastEnd ? ` (${pastEnd} stated past the end of the recording, so the run is ${result.outcome.status})` : "") +
     (omittedByLimit ? ` (${omittedByLimit} ${result.manifest.enginePlan?.used?.proposer.source === "file" ? "lower-ranked" : "lower-importance"} dropped; --max-moments all to analyse every one).\n` : ".\n"),
   );
   stream.write(`${clockSummary(result.manifest.clock)}\n`);

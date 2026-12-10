@@ -107,6 +107,8 @@ import { clipWindow, evidenceInsideWindow, secondsToTimestamp, timestampToSecond
 import { mapWithConcurrency } from "../lib/concurrency.js";
 import {
   analysisOutcomeSchema,
+  coverageStatus,
+  type SetAsideEntry,
   CandidateAnalysisError,
   type AnalysisOutcome,
   type CandidateFailure,
@@ -1221,14 +1223,28 @@ export class AnalysisOrchestrator {
         const items: AnalysisItem[] = [];
         const failures: CandidateFailure[] = [];
         const rows = fileRows ?? readCandidates(proposed!.document, recording, "engine", sourceClock.observedEnd);
+        const geminiIndex = !fileRows && plan.used!.proposer.engine === "gemini";
+        const sentOnlyCut = !fileRows && !shoot && ranged;
+        const setAside: SetAsideEntry[] = [];
         const proposalsByWindow = new Map<IndexedMoment, Candidate>();
-        for (const row of rows) {
+        for (const [i, row] of rows.entries()) {
           const window = proposalWindow(row, sourceClock, proposed?.metadata.get(row.id));
-          if (window && (duration === undefined || timestampToSeconds(window.start) < duration)) proposalsByWindow.set(window, row);
+          if (window && !windowOutsideRecording(window, undefined, duration)) {
+            proposalsByWindow.set(window, row);
+          } else if (!geminiIndex) {
+            setAside.push({ordinal:i + 1, candidateId:row.id, startCount:String(latestPosition(row, "start")), endCount:String(latestPosition(row, "end")),
+              code:window || sentOnlyCut ? "window_outside_recording" : "window_outside_range"});
+          }
         }
         const inRange = [...proposalsByWindow.keys()];
-        const indexedCount = fileRows?.length ?? (plan.used!.proposer.engine === "gemini" ? index.moments.length : rows.length);
+        const indexedCount = geminiIndex ? index.moments.length : rows.length;
         const outOfRange = indexedCount - inRange.length;
+        if (geminiIndex && outOfRange > 0) {
+          const retained = new Set(Array.from(proposalsByWindow.values(), row => row.id));
+          for (const [i, {start, end}] of index.moments.entries()) {
+            if (!retained.has(`gemini-${i + 1}`)) setAside.push({ordinal:i + 1, code:"window_outside_recording", start, end});
+          }
+        }
         const omittedSearchWindows = twelve?.search?.omittedByLimit ?? 0;
         const spanOf = (c: IndexedMoment) => modelSpan(sourceClock, timestampToSeconds(c.start), timestampToSeconds(c.end));
         const byTime = (a: IndexedMoment, b: IndexedMoment) => timestampToSeconds(a.start) - timestampToSeconds(b.start)
@@ -1598,11 +1614,8 @@ export class AnalysisOrchestrator {
           ...(twelve?.partial && {proposalIncomplete:true}),
           schemaVersion: 2,
           runId,
-          status: failures.length > 0 && items.length === 0
-            ? "failed"
-            : failures.length > 0 || omittedByLimit > 0 || twelve?.partial
-              ? "partial"
-              : "complete",
+          status: coverageStatus(failures.length, items.length, omittedByLimit, twelve?.partial, setAside),
+          ...(setAside.length > 0 && {setAside}),
           candidates: {
             indexed: indexedCount + omittedSearchWindows,
             selected: candidates.length,

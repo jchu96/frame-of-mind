@@ -15,6 +15,8 @@ import { ensureDirectory } from "../lib/files.js";
 import { canonicalAnalysisJson } from "../domain/integrity.js";
 import {
   analysisOutcomeSchema,
+  pastEndCount,
+  pastEndReason,
   type AnalysisOutcome,
 } from "../domain/analysis-outcome.js";
 import {
@@ -105,6 +107,7 @@ export function renderAnalysis(
   const contextLine = "meeting" in analysis
     ? `- Meeting: \`${escapeInline(analysis.meeting.id)}\``
     : soundOnly ? "- Context: Audio only (no external context)" : "- Context: Video only (no external context)";
+  const pastEnd = pastEndCount(outcome);
   const lines = [
     `# ${escapeInline(heading)}`,
     "",
@@ -129,7 +132,8 @@ export function renderAnalysis(
     outcome && outcome.candidates.omittedByLimit > 0
       ? `> Coverage truncated: ${outcome.candidates.omittedByLimit} indexed candidate(s) were never interrogated because of the configured moment limit. ${fileRanking ? "Lower-ranked" : "Lower-importance"} candidates are missing from this analysis; rerun with a higher \`--max-moments\` for full coverage.`
       : "",
-    outcome && (outcome.candidates.failed > 0 || outcome.candidates.omittedByLimit > 0) ? "" : "",
+    ...(pastEnd ? [`> ${pastEndReason(pastEnd, "`analysis-outcome.json`")}.`] : []),
+    "",
     analysis.matchNotes ? "## Recording match notes" : "",
     analysis.matchNotes ? renderBlock(analysis.matchNotes) : "",
     ...(proseWarning && !analysis.items.length ? ["A time in this text may be on the cut's clock."] : []),
@@ -249,7 +253,9 @@ async function renderHtmlArtifact(
     : manifest.schemaVersion === 2
       ? `Transcript alignment: ${manifest.transcriptAlignment.offsetSeconds >= 0 ? "+" : ""}${manifest.transcriptAlignment.offsetSeconds}s (${html(manifest.transcriptAlignment.method)}, ${html(manifest.transcriptAlignment.confidence)} confidence).`
       : "Transcript alignment: not applicable to a video-only run.");
+  const pastEnd = pastEndCount(outcome);
   const outcomeReasons = [
+    pastEnd ? pastEndReason(pastEnd, "<code>analysis-outcome.json</code>") + "." : "",
     outcome.candidates.failed > 0
       ? `${outcome.candidates.failed} candidate response(s) failed validation and were excluded; sanitized diagnostics are available in <code>analysis-outcome.json</code>.`
       : "",
