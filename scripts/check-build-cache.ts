@@ -60,7 +60,9 @@ export async function buildInputPaths(cwd: string): Promise<string[]> {
   child.stderr.on("data", (chunk: string) => { stderr += chunk; });
   const exitCode = await new Promise<number>((resolveExit, reject) => {
     child.once("error", reject);
-    child.once("exit", (code) => resolveExit(code ?? 1));
+    // Wait for "close", not "exit": at "exit" the output pipes may still hold
+    // unread data, and a short list here reads as a changed source tree.
+    child.once("close", (code) => resolveExit(code ?? 1));
   });
   if (exitCode !== 0) {
     throw new Error(`Could not enumerate build inputs: ${stderr.trim()}`);
