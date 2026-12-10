@@ -8,7 +8,7 @@ type TickVideo = NonNullable<Awaited<ReturnType<typeof inspectStill>>["varying"]
 
 function choosePicture({frames, tick}: TickVideo, ms: bigint) {
   if (!tick) throw new ContractError("DECODE_FAILED", "The picture stream has no readable time unit.");
-  const pictures = [];
+  const pictures: {pts: bigint; frame: TickVideo["frames"][number]}[] = [];
   for (const frame of frames) {
     if (frame.pts === undefined) throw new ContractError("DECODE_FAILED", "A picture frame has no time stamp, so frame cannot place a still on this clip.");
     const pts = BigInt(frame.pts);

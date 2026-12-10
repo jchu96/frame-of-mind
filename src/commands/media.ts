@@ -17,7 +17,7 @@ function describe(result: MediaResult) {
   if (result.kind === "frame") {
     const asked = result.requested.includes(":") ? result.requested : result.requested + " s";
     const size = `${result.width}×${result.height}`;
-    if (result.frameTiming) {
+    if ("frameTiming" in result) {
       const {seconds, count, tick} = result.at;
       const timing = result.frameTiming.varying ? "The frame rate varies" : "The frame timing is not proven";
       return `Frame at ${seconds} s on the file's own clock (count ${count} of ${tick.num}/${tick.den} s; asked ${asked}) at ${size}. ${timing}, so there is no frame number. Decode ${result.decodeStatus}.`;
