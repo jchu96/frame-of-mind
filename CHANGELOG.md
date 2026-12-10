@@ -5,6 +5,32 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.6.18] - 2026-12-10
+
+A release for one fault: **a finding lost on the last second of its window.** Through 0.6.17, the detail request told the engine to cite an evidence time "within the indexed candidate range START through END", and the reply check accepted END. The exact check that places the finding on the file treats END as the first second after the window, and it ran after the reply was accepted, so the candidate was dropped with no second attempt (`evidence_out_of_range`, `attempts: 1`). On one-minute films, where windows are a few seconds long, this left two of three runs `partial` in use.
+
+### Changed
+
+- **The request states the range as it is checked:** an evidence time at or after the window's start second and before its end second, on the file clock and on the clip clock.
+- **A reply on or past the end second is invalid** and gets the one regeneration that every invalid reply already gets, with the fault named as before. No flag asks for it.
+- **The record.** A candidate still lost only for its evidence time is listed in `analysis-outcome.json` as `evidence_out_of_range` with `attempts: 2`. A run through the job transport is not regenerated; there such a candidate is listed with `attempts: 1`. Before, an evidence time past the end was listed as `schema_validation` with the path `evidence.timestamp`. A format fault at that path is still `schema_validation`.
+- **The second-pass request differs from 0.6.8's by that one sentence.** The stored 0.6.8 digest test now proves it: with the old sentence put back, the request hashes to the 0.6.8 digest.
+
+### Not changed
+
+- The tool never moves an evidence time into the window.
+- Placement windows (the second engine's search route): their request, check and record are as in 0.6.17.
+- The exact check, an item's times, the still's time, `analysis.json`, the outcome's shape and exit codes. Contract version 1.
+- Cost: one more detail call only for a candidate whose first reply is on or past the end second.
+
+### What was run, and what was not
+
+- The release owner ran both versions on two made-up one-minute films, with no real recordings, using a recipe that asks for many short moments.
+- 0.6.17: 18 runs, 239 candidates, 1 lost (`evidence_out_of_range`, `attempts: 1`).
+- This change: 12 runs, 185 candidates, none lost, every run `complete`.
+- These films trigger the fault about once in 240 candidates, so the figures show that the corrected request breaks nothing, not how much the change recovers. No regenerated reply was seen in these runs; the regeneration is proven by the tests with a stand-in engine.
+- Not run here: a recording from the field.
+
 ## [0.6.17] - 2026-12-09
 
 A release for one question: **what is on screen at this moment?** Through 0.6.16, `frame --at` took a frame number, a timecode label, or seconds that fell exactly on a frame. A time in seconds between two frames was refused, and at 30000/1001 almost every whole second is between frames. A recording whose frame rate varies was refused for every form, with a sentence naming `--timecode-rate from-media`, a flag the caller had not used.
