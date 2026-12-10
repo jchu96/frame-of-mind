@@ -16,15 +16,29 @@
   "else": {
     "properties": {
       "kind": {"type": "string", "examples": ["frame"]},
-      "at": {"$ref": "#/definitions/measurement"},
+      "at": {"oneOf": [{"$ref": "#/definitions/measurement"}, {"$ref": "#/definitions/tickPosition"}]},
       "width": {"type": "integer"},
       "height": {"type": "integer"},
       "decodeStatus": {"type": "string", "examples": ["passed"]},
-      "output": {"type": "string"}
+      "output": {"type": "string"},
+      "requested": {"type": "string"},
+      "moved": {"type": "boolean"},
+      "frameTiming": {"$ref": "probe.schema.json#/definitions/frameTiming"}
     },
-    "required": ["kind", "at", "width", "height", "decodeStatus", "output"]
+    "required": ["kind", "at", "width", "height", "decodeStatus", "output", "requested", "moved"]
   },
   "definitions": {
+    "tickPosition": {
+      "type": "object",
+      "required": ["clock", "unit", "count", "tick", "seconds"],
+      "properties": {
+        "clock": {"const": "source"},
+        "unit": {"const": "tick"},
+        "count": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+        "tick": {"$ref": "#/definitions/measurement/properties/rate"},
+        "seconds": {"type": "string"}
+      }
+    },
     "measurement": {
       "type": "object",
       "properties": {

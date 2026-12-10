@@ -29,7 +29,7 @@ same name. Verify it against the release's `SHA256SUMS`.
 | `calibrate` | Model, measurement time, clip-clock verdict, and flash evidence. | [calibrate](../schemas/cli/calibrate.schema.json) |
 | `probe` | Exact duration, stream information and decode status. | [probe](../schemas/cli/probe.schema.json) |
 | `verify` | Expected and measured frame counts, decode status and mismatched frame ranges. | [verify](../schemas/cli/verify.schema.json) |
-| `frame` | Exact source position, dimensions and decode status. | [frame](../schemas/cli/frame.schema.json) |
+| `frame` | Full-size picture on screen at `requested` seconds or elapsed clock time. `at` gives its exact frame or stream tick, `moved` says whether its start differs, and `frameTiming` accompanies tick positions. Includes dimensions, output and decode status. | [frame](../schemas/cli/frame.schema.json) |
 | `proxy` | Output duration, dimensions, codec, audio and decode status. | [proxy](../schemas/cli/proxy.schema.json) |
 | `slice` | Proxy measurements plus inclusive source start and exclusive end. | [slice](../schemas/cli/slice.schema.json) |
 | `snap` | Request, measurement settings and speech-edge result. | [snap](../schemas/cli/snap.schema.json) |

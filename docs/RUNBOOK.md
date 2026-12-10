@@ -225,7 +225,7 @@ codecs. Use the row for the operation you need.
 | `probe` | Stream inventory, timecode tags when present, decoded frame counts, per-frame timestamps and durations for the primary video. | None for a plain probe. |
 | `probe --decode-check`, `verify` | Same frame scan as `probe`. | Decode the primary video and every audio stream to the `null` muxer (`wrapped_avframe` for video, `pcm_s16le` for audio). |
 | `proxy`, `slice` | Probe the source and staged MP4 and check the output count, rate, streams and any start label. | Full decode on both files. Encode faststart MP4 with `libx264` (yuv420p) and mono AAC. Video uses `trim`, `setpts`, `fps` and `scale`. Audio uses `lavfi`/`anullsrc` and `atrim`. Mixing the first audio stream also uses `aresample`, `aformat`, `asetpts` and `amix`. |
-| `frame` | Probe the source, then check that the staged image has one frame of the expected codec and dimensions. | `trim` and `setpts`, PNG or MJPEG encoding to `image2`, and decode through `png_pipe` or `jpeg_pipe` to `null`. |
+| `frame` | Scan decoded picture times. Check the staged image contains one frame of the source dimensions and expected codec. | Use `trim` on a steady clip. Otherwise seek near the selected picture, select its timestamp, and check that timestamp at the encoder. Encode PNG or MJPEG and decode the image to `null`. |
 | `map` | Optional for source timecode. Read the local source's video rate and start tags from the container, video stream or timecode track. | None. Timeline frame lookup and reading the export's embedded timecode mode use neither tool. |
 | `transcribe`, `analyze` with a derived transcript | Read a positive recording duration. Standalone transcription requires it. Analysis can fall back to one extraction window. | Decode the first audio stream and encode mono AAC in ADTS. Analysis can proceed without a derived transcript. |
 | `snap`, `analyze --snap speech` | Read the first audio stream's sample rate for the reported precision. | Resample to 8 kHz mono `pcm_s16le`. The `tee` muxer writes `s16le` samples and `framecrc` packet timing to separate pipes. A bounded search also uses `atrim`. |
@@ -854,7 +854,7 @@ one another.
 ### 3.10 Prepare and verify local media
 
 All five commands run locally. Start with a regular MP4, QuickTime, Matroska,
-WebM or AVI file whose primary video has measurable constant frame timing.
+WebM or AVI file. Probe, proxy, slice and verify need measurable constant frame timing.
 
 ```bash
 frameofmind probe "take.mov" --decode-check --json
@@ -863,6 +863,7 @@ frameofmind verify "upload.mp4" --expect-frames 300
 frameofmind slice "take.mov" --from 2f --to 26f -o "selection.mp4"
 frameofmind verify "selection.mp4" --expect-duration 24f
 frameofmind frame "take.mov" --at 2f -o "detail.png"
+frameofmind frame "take.mov" --at 00:00:01.500 -o "moment.jpg"
 ```
 
 Replace the example count of 300 with the count measured on your recording.
@@ -876,8 +877,15 @@ Each command accepts `--json` for one result on stdout. Declare a rate with
 `--timecode-rate` when inspecting a one-frame file. At drop-frame-capable
 rates, elapsed timecode requires a file label or an explicit mode such as
 `29.97df`. Seconds accept up to three decimal places. At 25 fps, `0.041`
-lies between `1f` and `2f` and the command reports both. The exclusive end
-is valid for `--to`. Use `--at` only for a frame inside the file.
+lies between `1f` and `2f`. A still gives `1f`. A cut boundary or expected
+duration reports the two adjacent frames. The exclusive end is valid for `--to`.
+
+For a still, `--at` accepts seconds or `HH:MM:SS[.mmm]` on both steady and
+varying recordings. A steady clip also accepts `Nf` and timecode labels.
+Omit `--timecode-rate` on a varying clip. The still shows the last picture
+that started by the requested instant, or the first picture if it starts
+later. A time at or beyond the end is outside the video. On a varying clip,
+`at.count` and `at.tick` give the selected picture's exact source timestamp.
 
 Proxy and slice use software H.264 CRF 28, a 720-pixel default height,
 even proportional width, and 64 kb/s mono AAC reference audio. Silent sources
