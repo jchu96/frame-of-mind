@@ -1,14 +1,15 @@
-import { UsageError, ContractError } from "../domain/contract-error.js";
+import { UsageError, ContractError, StillRateError } from "../domain/contract-error.js";
 import { extname } from "node:path";
 import { stat } from "node:fs/promises";
-import { deriveExact, exactTime, fromTicks, offsetTime, parseTimecodeRate, renderExactTimecode,
+import { deriveExact, exactTime, fromTicks, offsetTime, renderExactTimecode,
   type ExactTime } from "exact-time";
 import { checkPcmTrace, verifyCutAudio } from "./audio-range.js";
 import { decodeBudget, type SeekPlan } from "./range-scan.js";
 import { requireProof } from "./avc-samples.js";
-import { parseFilePosition } from "../domain/clock.js";
+import { parseFilePosition, parseStillTime } from "../domain/clock.js";
 import { MAX_RECORDING_BYTES } from "../lib/files.js";
-import { decodeVideo, inspectVideo, sameRate, type VideoInfo } from "./media-probe.js";
+import { decodeVideo, inspectStill, inspectVideo, mediaDeclaration, sameRate, type VideoInfo } from "./media-probe.js";
+import { cutTickPicture } from "./still-picture.js";
 import { localRecording, localVideoInput, mediaWorkTimeoutMs, runMediaTool, stageOutput, type Recording } from "./media-tools.js";
 
 type Position = ExactTime<"source">;
@@ -153,12 +154,20 @@ export async function encodeVideoRange(input: Recording, staged: string, info: V
   return summary({...out, dropFrame: info.dropFrame}, "passed");
 }
 
-async function grab(input: Recording, staged: string, info: VideoInfo, at: Position, signal?: AbortSignal) {
+function imageOutput(staged: string) {
   const png = extname(staged) === ".png";
+  return ["-map_metadata", "-1", "-map_metadata:s", "-1", "-c:v", png ? "png" : "mjpeg",
+    ...(png ? [] : ["-q:v", "2"]), "-f", "image2", "-update", "1", staged];
+}
+
+async function grab(input: Recording, staged: string, info: VideoInfo, at: Position, signal?: AbortSignal) {
   await input.check();
   await runMediaTool("ffmpeg", ["-y", ...localVideoInput(info.formatName), "-noautorotate", "-i", input.path, "-map", `0:${info.videoIndex}`,
-    "-vf", `trim=start_frame=${at.frames},setpts=PTS-STARTPTS`, "-frames:v", "1", "-map_metadata", "-1",
-    "-map_metadata:s", "-1", "-c:v", png ? "png" : "mjpeg", ...(png ? [] : ["-q:v", "2"]), "-f", "image2", "-update", "1", staged], {signal});
+    "-vf", `trim=start_frame=${at.frames},setpts=PTS-STARTPTS`, "-frames:v", "1", ...imageOutput(staged)], {signal});
+}
+
+async function checkImage(staged: string, info: {width: number; height: number}, signal?: AbortSignal) {
+  const png = extname(staged) === ".png";
   const imageInput = ["-protocol_whitelist", "file", "-f", png ? "png_pipe" : "jpeg_pipe", "-i", staged];
   const report = JSON.parse(await runMediaTool("ffprobe", [...imageInput, "-count_frames", "-show_entries",
     "stream=codec_name,width,height,nb_read_frames", "-of", "json"], {signal}));
@@ -166,17 +175,40 @@ async function grab(input: Recording, staged: string, info: VideoInfo, at: Posit
   if (report.streams?.length !== 1 || image?.nb_read_frames !== "1" || image.width !== info.width
     || image.height !== info.height || image.codec_name !== (png ? "png" : "mjpeg")) throw new Error("Staged image differs from the expected frame dimensions or codec.");
   await runMediaTool("ffmpeg", [...imageInput, "-f", "null", "-"], {signal});
-  return { at: display(at, info.dropFrame), width: info.width, height: info.height, decodeStatus: "passed" };
+  return {width: info.width, height: info.height, decodeStatus: "passed"};
+}
+
+async function still(input: Recording, flags: MediaOptions, signal?: AbortSignal) {
+  const inspection = await inspectStill(input, flags.timecodeRate, signal);
+  if (!flags.output) throw new UsageError("missing-output", "An output path is required.");
+  const requested = flags.at!;
+  const kind = "frame" as const;
+  return stageOutput(input, flags.output, [".jpg", ".jpeg", ".png"], !!flags.force, signal, async (staged, output) => {
+    const info = inspection.steady;
+    if (info) {
+      const time = parseStillTime(requested);
+      const period = BigInt(info.rate.den) * 1000n;
+      const at = time.form === "ms" ? exactTime("source", String(time.ms * BigInt(info.rate.num) / period), info.rate)
+        : position("--at", requested, info);
+      if (at.frames >= info.duration.frames) throw new ContractError("INVALID_INPUT", "Frame lies outside the decoded video.");
+      await grab(input, staged, info, at, signal);
+      const moved = time.form === "ms" && time.ms * BigInt(info.rate.num) !== at.frames * period;
+      return {kind, output, at: display(at, info.dropFrame), ...await checkImage(staged, info, signal), requested, moved};
+    }
+    const varying = inspection.varying;
+    if (flags.timecodeRate !== undefined) throw new StillRateError("no-one-rate", varying.frameTiming);
+    const time = parseStillTime(requested);
+    if (time.form !== "ms") throw new StillRateError("no-frame-numbers", varying.frameTiming);
+    const {at, moved} = await cutTickPicture(input, varying, time.ms, imageOutput(staged), signal);
+    return {kind, output, at, ...await checkImage(staged, varying.header.video, signal), requested, moved, frameTiming: varying.frameTiming};
+  });
 }
 
 export async function mediaHelper(kind: Helper, path: string, flags: MediaOptions, signal?: AbortSignal,
   tell = (line: string) => { process.stderr.write(line + "\n"); }) {
   const input = await localRecording(path);
-  const declared = flags.timecodeRate;
-  const declaration = declared === undefined || declared === "from-media" ? undefined
-    : declared === "from-media:df" || declared === "from-media:ndf" ? {dropFrame: declared === "from-media:df"}
-    : parseTimecodeRate(declared);
-  const info = await inspectVideo(input, declaration, signal, undefined, kind === "probe");
+  if (kind === "frame") return still(input, flags, signal);
+  const info = await inspectVideo(input, mediaDeclaration(flags.timecodeRate), signal, undefined, kind === "probe", kind);
   if (kind === "probe") {
     if (flags.decodeCheck) await decodeVideo(input, info, signal);
     return {kind, frameTiming: info.frameTiming, ...summary(info, flags.decodeCheck ? "passed" : "unchecked")};
@@ -193,12 +225,7 @@ export async function mediaHelper(kind: Helper, path: string, flags: MediaOption
     return {kind, ok: mismatches.length === 0, actual: display(info.duration, info.dropFrame), expected: display(expected, info.dropFrame), mismatches, decodeStatus: "passed"};
   }
   if (!flags.output) throw new UsageError("missing-output", "An output path is required.");
-  return stageOutput(input, flags.output, kind === "frame" ? [".jpg", ".jpeg", ".png"] : [".mp4"], !!flags.force, signal, async (staged, output) => {
-    if (kind === "frame") {
-      const at = position("--at", flags.at!, info);
-      if (at.frames >= info.duration.frames) throw new ContractError("INVALID_INPUT", "Frame lies outside the decoded video.");
-      return {kind, output, ...await grab(input, staged, info, at, signal)};
-    }
+  return stageOutput(input, flags.output, [".mp4"], !!flags.force, signal, async (staged, output) => {
     const from = kind === "slice" ? position("--from", flags.from!, info) : exactTime("source", "0", info.rate);
     const to = kind === "slice" ? position("--to", flags.to!, info) : info.duration;
     if (from.frames >= to.frames || to.frames > info.duration.frames) throw new ContractError("INVALID_INPUT", "Slice requires a nonempty ordered range within the video.");

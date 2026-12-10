@@ -14,7 +14,16 @@ function describe(result: MediaResult) {
     return [`Expected ${frameText(result.expected)}`, `Measured ${frameText(result.actual)}`,
       `Decode ${result.decodeStatus}`, ...(result.ok ? [] : ["Decoded frame count differs from expectation."])].join("\n");
   }
-  if (result.kind === "frame") return `Frame ${frameText(result.at)} at ${result.width}×${result.height}. Decode ${result.decodeStatus}.`;
+  if (result.kind === "frame") {
+    const asked = result.requested.includes(":") ? result.requested : result.requested + " s";
+    const size = `${result.width}×${result.height}`;
+    if (result.frameTiming) {
+      const {seconds, count, tick} = result.at;
+      const timing = result.frameTiming.varying ? "The frame rate varies" : "The frame timing is not proven";
+      return `Frame at ${seconds} s on the file's own clock (count ${count} of ${tick.num}/${tick.den} s; asked ${asked}) at ${size}. ${timing}, so there is no frame number. Decode ${result.decodeStatus}.`;
+    }
+    return `Frame ${frameText(result.at)}${result.moved ? ` (asked ${asked})` : ""} at ${size}. Decode ${result.decodeStatus}.`;
+  }
   const lines = [`Duration ${frameText(result.duration)}`, `Video ${result.width}×${result.height} ${result.codec}`,
     result.hasAudio ? `Audio ${result.audio.map(s => `${s.codec} (${s.channels} channels)`).join(", ")}` : "Audio absent",
     `Decode ${result.decodeStatus}`];
@@ -69,5 +78,5 @@ export function registerMedia(program: Command): void {
     .requiredOption("--from <time>", "inclusive source boundary")
     .requiredOption("--to <time>", "exclusive source boundary");
   output("frame", "Extract one full-resolution PNG or JPEG.")
-    .requiredOption("--at <time>", "zero-based source frame");
+    .requiredOption("--at <time>", "seconds or HH:MM:SS(.mmm) from file zero, or a steady source frame or timecode");
 }

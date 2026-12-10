@@ -1,6 +1,6 @@
 import { recordingTracks } from "./audio-range.js";
 import { readPacketTiming } from "./packet-timing.js";
-import type { FrameTiming } from "../domain/frame-timing.js";
+import { parseFrameTick, type FrameTiming } from "../domain/frame-timing.js";
 import { ContractError, FrameGridError, faultCode, noVideoStream } from "../domain/contract-error.js";
 import { resolve } from "node:path";
 import { sameRate } from "../domain/media-clock.js";
@@ -13,7 +13,6 @@ async function checkForAudioOnly(input: Recording, signal?: AbortSignal) {
   if (tracks?.audio && !tracks.video) throw noVideoStream();
 }
 
-const timingError = "Variable frame rate or unverifiable frame timing is not supported by --timecode-rate from-media; declare an exact sequence rate instead.";
 export async function probeFrameRate(
   path: string, choice: "from-media" | "from-media:df" | "from-media:ndf" = "from-media",
   read = async () => {
@@ -33,7 +32,7 @@ export async function probeFrameRate(
     const input = await localRecording(path).catch(() => undefined);
     if (input) await checkForAudioOnly(input);
   }
-  const { rate } = measureTiming(raw);
+  const { rate } = measureTiming(raw, undefined, false, "from-media");
   const suffix = choice.slice("from-media".length);
   return { ...parseTimecodeRate(`${rate.num}/${rate.den}${suffix}`), rateOrigin: "media" };
 }
@@ -60,7 +59,15 @@ export function timingArguments(selector: string, includePackets = false) {
 function readTiming(path: string, selector: string, signal?: AbortSignal, seconds = 0, timeoutMs = timingScanTimeoutMs(seconds), includePackets = false) {
   return runMediaTool("ffprobe", [...localVideoInput(), ...timingArguments(selector, includePackets), path], {signal, timeoutMs});
 }
-export function measureTiming(raw: unknown, independentRate?: FrameRate, requireCount = false) {
+export function measureTiming(raw: unknown, independentRate?: FrameRate, requireCount = false, command?: string) {
+  function refuse(reason: "its two stated rates differ" | "its frames are not evenly timed from zero" | "its frame count does not match"): never {
+    if (command === "from-media") {
+      throw new ContractError("INVALID_RATE", reason === "its two stated rates differ"
+        ? "Variable frame rate is not supported by --timecode-rate from-media."
+        : "Variable frame rate or unverifiable frame timing is not supported by --timecode-rate from-media; declare an exact sequence rate instead.");
+    }
+    throw new ContractError("INVALID_RATE", `This clip has no one proven frame rate (${reason}).` + (command ? ` ${command} needs one.` : ""));
+  }
   const data = raw as { streams?: Array<{ r_frame_rate?: unknown; avg_frame_rate?: unknown; time_base?: unknown; nb_frames?: unknown; nb_read_frames?: unknown }>; frames?: Array<{ pts?: unknown; duration?: unknown; pkt_duration?: unknown }> } | null;
   const stream = data?.streams?.[0];
   const parse = (value: unknown) => {
@@ -69,19 +76,19 @@ export function measureTiming(raw: unknown, independentRate?: FrameRate, require
     return rationalRate(num!, den!);
   };
   const rate = parse(stream?.r_frame_rate); const average = parse(stream?.avg_frame_rate);
-  if (rate.num !== average.num || rate.den !== average.den) throw new ContractError("INVALID_RATE", "Variable frame rate is not supported by --timecode-rate from-media.");
+  if (!sameRate(rate, average)) refuse("its two stated rates differ");
   // Summary rates can agree even when one frame is delayed. Verify every
   // presentation boundary and duration in integer stream ticks, from file zero.
   // Quantized/absent timestamps cannot establish exact CFR and are refused.
   const timeBase = parse(stream?.time_base);
   const frames = data?.frames;
-  if (!Array.isArray(frames) || !frames.length) throw new ContractError("INVALID_RATE", timingError);
+  if (!Array.isArray(frames) || !frames.length) refuse("its frames are not evenly timed from zero");
   if (frames.length === 1 && (!independentRate || !sameRate(rate, independentRate))) {
     throw new ContractError("INVALID_RATE", "One-frame timing requires an independently specified matching rate.");
   }
-  if (requireCount && stream?.nb_read_frames !== String(frames.length)) throw new ContractError("INVALID_RATE", timingError);
+  if (requireCount && stream?.nb_read_frames !== String(frames.length)) refuse("its frame count does not match");
   if (stream?.nb_frames !== undefined && stream.nb_frames !== "N/A"
-    && String(frames.length) !== stream.nb_frames) throw new ContractError("INVALID_RATE", timingError);
+    && String(frames.length) !== stream.nb_frames) refuse("its frame count does not match");
   const tick = BigInt(timeBase.num) * BigInt(rate.num);
   const period = BigInt(timeBase.den) * BigInt(rate.den);
   for (const [index, frame] of frames.entries()) {
@@ -90,7 +97,7 @@ export function measureTiming(raw: unknown, independentRate?: FrameRate, require
     if (typeof pts !== "number" || !Number.isSafeInteger(pts)
       || typeof duration !== "number" || !Number.isSafeInteger(duration)
       || BigInt(pts) * tick !== BigInt(index) * period
-      || BigInt(duration) * tick !== period) throw new ContractError("INVALID_RATE", timingError);
+      || BigInt(duration) * tick !== period) refuse("its frames are not evenly timed from zero");
   }
   return { rate, count: String(frames.length) };
 }
@@ -106,7 +113,7 @@ const streamsSchema = z.object({
     r_frame_rate: z.string().optional(), avg_frame_rate: z.string().optional(), time_base: z.string().optional(),
     id: z.string().optional(), nb_frames: z.string().optional(), field_order: z.string().optional(), sample_rate: z.string().optional(), pix_fmt: z.string().optional(), tags, disposition: z.object({ attached_pic: z.number() }).optional(),
   })),
-  format: z.object({ format_name: z.string(), duration: z.string().optional(), tags }),
+  format: z.object({ format_name: z.string(), duration: z.string().optional(), start_time: z.string().optional(), tags }),
 });
 
 type StartLabel = { value: ExactTime<"source">; dropFrame: boolean };
@@ -141,7 +148,7 @@ export interface VideoInfo {
 export async function videoHeader(input: Recording, signal?: AbortSignal) {
   await input.check();
   const json = await runMediaTool("ffprobe", [...localVideoInput(), "-show_entries",
-    "stream=index,codec_type,codec_name,codec_tag_string,width,height,channels,sample_rate,pix_fmt,r_frame_rate,avg_frame_rate,time_base,id,nb_frames,field_order:stream_disposition=attached_pic:stream_tags=timecode:format=duration,format_name:format_tags=timecode",
+    "stream=index,codec_type,codec_name,codec_tag_string,width,height,channels,sample_rate,pix_fmt,r_frame_rate,avg_frame_rate,time_base,id,nb_frames,field_order:stream_disposition=attached_pic:stream_tags=timecode:format=duration,format_name,start_time:format_tags=timecode",
     "-of", "json", input.path], {signal}).catch(async error => {
     if (faultCode(error) === "DECODE_FAILED") await checkForAudioOnly(input, signal);
     throw error;
@@ -169,13 +176,22 @@ export async function probeStartLabel(input: Recording, rate: FrameRate) {
   return readStartLabel(labels, rate);
 }
 
-export async function inspectVideo(input: Recording, declaration?: {rate?: FrameRate; dropFrame?: boolean}, signal?: AbortSignal, timeoutMs?: number, includePackets = false): Promise<VideoInfo> {
-  const { format, video, audio, labels } = await videoHeader(input, signal);
+type Declaration = {rate?: FrameRate; dropFrame?: boolean};
+export function mediaDeclaration(declared?: string): Declaration | undefined {
+  return declared === undefined || declared === "from-media" ? undefined
+    : declared === "from-media:df" || declared === "from-media:ndf" ? {dropFrame: declared === "from-media:df"}
+    : parseTimecodeRate(declared);
+}
+
+type Header = Awaited<ReturnType<typeof videoHeader>>;
+export async function inspectVideo(input: Recording, declaration?: Declaration, signal?: AbortSignal, timeoutMs?: number, includePackets = false, command?: string): Promise<VideoInfo> {
+  const header = await videoHeader(input, signal);
+  const {format, video} = header;
   const read = () => readTiming(input.path, String(video.index), signal, Number(format.duration), timeoutMs, includePackets);
   const scan = includePackets ? await readPacketTiming(read, signal) : undefined;
   if (scan?.error) throw new ContractError(faultCode(scan.error), scan.error.message, {frameTiming: scan.frameTiming});
   let timing: ReturnType<typeof measureTiming>;
-  try { timing = measureTiming(scan ? scan.data : JSON.parse(await read()), declaration?.rate, true); }
+  try { timing = measureTiming(scan ? scan.data : JSON.parse(await read()), declaration?.rate, true, command); }
   catch (error) {
     if (scan && error instanceof ContractError && error.code === "INVALID_RATE") {
       const {frameTiming} = scan;
@@ -184,17 +200,40 @@ export async function inspectVideo(input: Recording, declaration?: {rate?: Frame
     }
     throw error;
   }
-  const {rate, count} = timing;
+  return steadyInfo(input, header, timing, declaration, scan?.frameTiming);
+}
+
+async function steadyInfo(input: Recording, {format, video, audio, labels}: Header, {rate, count}: ReturnType<typeof measureTiming>,
+  declaration?: Declaration, frameTiming?: FrameTiming): Promise<VideoInfo> {
   if (declaration?.rate && !sameRate(rate, declaration.rate)) throw new ContractError("INVALID_RATE", "Declared rate differs from measured video rate.");
   const fileStartLabel = readStartLabel(labels, rate, declaration?.dropFrame);
   const dropFrame = declaration?.dropFrame ?? fileStartLabel?.dropFrame ?? (isDropRate(rate) ? undefined : false);
   if (dropFrame && !isDropRate(rate)) throw new ContractError("INVALID_RATE", "Drop-frame mode requires 30000/1001 or 60000/1001.");
   await input.check();
-  return { frameTiming: scan?.frameTiming, formatName: format.format_name, duration: exactTime("source", count, rate), rate, dropFrame, fileStartLabel,
+  return { frameTiming, formatName: format.format_name, duration: exactTime("source", count, rate), rate, dropFrame, fileStartLabel,
     width: video.width, height: video.height, codec: video.codec_name, pixelFormat: video.pix_fmt,
     videoIndex: video.index, audio, approximateSeconds: Number(format.duration) };
 }
 
+export async function inspectStill(input: Recording, declared?: string, signal?: AbortSignal) {
+  const header = await videoHeader(input, signal);
+  const scan = await readPacketTiming(() => readTiming(input.path, String(header.video.index), signal,
+    Number(header.format.duration), undefined, true), signal);
+  if (scan.error) throw new ContractError(faultCode(scan.error), scan.error.message, {frameTiming: scan.frameTiming});
+  // A single picture can need an independent rate. Defer a bad declaration's
+  // diagnostic until we know whether frame numbers exist on this recording.
+  let declaration: Declaration | undefined, declarationError: unknown;
+  try { declaration = mediaDeclaration(declared); } catch (error) { declarationError = error; }
+  let timing: ReturnType<typeof measureTiming>;
+  try { timing = measureTiming(scan.data, declaration?.rate, true); }
+  catch (error) {
+    if (faultCode(error) !== "INVALID_RATE") throw error;
+    return {varying: {header, frames: scan.data.frames, frameTiming: scan.frameTiming,
+      tick: parseFrameTick(scan.data.streams[0]?.time_base), startTime: header.format.start_time}} as const;
+  }
+  if (declarationError) throw declarationError;
+  return {steady: await steadyInfo(input, header, timing, declaration)} as const;
+}
 
 export async function decodeVideo(input: Recording, info: VideoInfo, signal?: AbortSignal, timeoutMs = mediaWorkTimeoutMs(info.approximateSeconds)) {
   await input.check();

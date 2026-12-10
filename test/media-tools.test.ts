@@ -287,10 +287,10 @@ it("requires a matching rate and explicit drop-frame mode for an elapsed label",
 
 it.each([
   ["slice", {from: "0.041", to: "3f"}], ["slice", {from: "0f", to: "0.041"}],
-  ["frame", {at: "0.041"}], ["verify", {expectDuration: "0.041"}],
+  ["verify", {expectDuration: "0.041"}],
 ] as const)("refuses off-grid input for %s %j", async (kind, flags) => {
   await reports();
-  await expect(mediaHelper(kind, input, {output: kind === "frame" ? join(root, "grab.jpg") : output, ...flags}))
+  await expect(mediaHelper(kind, input, {output, ...flags}))
     .rejects.toThrow(/1f.*2f/);
 }, processTestTimeout);
 
