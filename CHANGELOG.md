@@ -5,6 +5,33 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.6.19] - 2026-12-10
+
+A release for one fault: **candidates dropped before grading were invisible, and the run still read complete.** Through 0.6.18, a first-pass moment whose start is at or after the end of what the engine was sent was dropped before grading. Only a count was kept (`candidates.outOfRange`), and the status ignored it. In use, a run on a one-minute film indexed 9 candidates, graded 1 and reported `complete`; the other 8 had been set aside with no time or reason kept.
+
+### Changed
+
+- **A first-pass reply with such a moment is invalid** and gets the one regeneration that every invalid reply already gets, under the same note. If the only fault left in the second reply is such moments, the reply is kept and those moments are set aside; any other fault still fails the run, as before. The job transport does not regenerate: there a reply whose only fault is such moments is kept.
+- **The record.** `analysis-outcome.json` (schema 2) gains the optional `setAside`: every candidate dropped before grading, in first-pass order. Each entry has its first-pass `ordinal`, its times as stated (`start` and `end` for a Gemini moment; `candidateId`, `startCount` and `endCount` for a row from a file or the second engine) and a code:
+  - `window_outside_recording`: a time that does not exist in what the proposer was sent (Gemini always; the second engine on a ranged run; a row past the probed duration).
+  - `window_outside_range`: a caller's file or a library search over whole recordings gave a window outside the requested range.
+  - Its length equals `outOfRange`, and it is absent when nothing was set aside. The outcome's validator is strict, and the web import route uses it: roll readers forward before importing such bundles.
+- **Not complete.** A run with any `window_outside_recording` entry is `partial`. A `window_outside_range` entry does not change the status, because the range is the caller's limit.
+- **Said.** The log line (`…; K out of range (J stated past the end of the recording, so the run is partial)`), `analysis.md`, the HTML report and Studio's notice and export give the reason.
+
+### Not changed
+
+- No window is moved into the recording. A moment that starts inside the recording and ends past its end is graded as before, with its end at the recording's end.
+- The first-pass request as first sent: the stored 0.6.8 digest test is unchanged. A regeneration differs from it only by its note, as before.
+- Grading, items, times, stills, `analysis.json` and exit codes. Contract version 1, additive.
+- Cost: one more first-pass call, only when the first reply states such a moment.
+
+### What was run, and what was not
+
+- The release owner ran the merged change once on a made-up film, with no real recording: 16 of 16 candidates graded, the run `complete`, nothing set aside.
+- That run did not meet a set-aside candidate. The regeneration, the record and the `partial` status are proven by the tests with a stand-in engine.
+- Not run here: a recording from the field.
+
 ## [0.6.18] - 2026-12-10
 
 A release for one fault: **a finding lost on the last second of its window.** Through 0.6.17, the detail request told the engine to cite an evidence time "within the indexed candidate range START through END", and the reply check accepted END. The exact check that places the finding on the file treats END as the first second after the window, and it ran after the reply was accepted, so the candidate was dropped with no second attempt (`evidence_out_of_range`, `attempts: 1`). On one-minute films, where windows are a few seconds long, this left two of three runs `partial` in use.
