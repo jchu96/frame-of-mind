@@ -9,7 +9,7 @@ import { Command, CommanderError } from "commander";
 import { jobInventory } from "./commands/job-commands.js";
 import { VERSION } from "./version.js";
 
-import { CLI_SCHEMA_VERSION, ContractError, FrameGridError, MissingJobArgumentError, UsageError, failureDocument, faultCode, faultExits } from "./domain/contract-error.js";
+import { CLI_SCHEMA_VERSION, ContractError, FrameGridError, MissingJobArgumentError, StillRateError, UsageError, failureDocument, faultCode, faultExits } from "./domain/contract-error.js";
 export { ContractError as CliError, UsageError } from "./domain/contract-error.js";
 
 function stdoutLine(line: string) { process.stdout.write(line + "\n"); }
@@ -48,7 +48,7 @@ export function writeFailure(caught: unknown, write = stdoutLine, extraDetails?:
       /^Multiple receipts match this recording: [a-f0-9-]{36}(, [a-f0-9-]{36})+\. Remove one with library delete <receipt>\.$/i.test(error.message)) {
     document.error.message=error.message;
   }
-  if (error instanceof MissingJobArgumentError || error instanceof FrameGridError) document.error.message = error.message;
+  if (error instanceof MissingJobArgumentError || error instanceof FrameGridError || error instanceof StillRateError) document.error.message = error.message;
   if (error instanceof ContractError && error.code === "PROVIDER_LIMIT" && error.details?.engine === "twelvelabs" && error.details.reason === "media-limit") {
     if ([libraryLimitHint,directUploadHint,soundOnlyHint,pictureLimitHint,durationLimitHint].includes(error.message)) document.error.message = error.message;
   }

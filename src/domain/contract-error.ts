@@ -88,6 +88,15 @@ export class FrameGridError extends ContractError {
   }
 }
 
+export class StillRateError extends ContractError {
+  constructor(reason: "no-one-rate" | "no-frame-numbers", frameTiming: FrameTiming) {
+    const why = frameTiming.varying ? "This clip's frame rate varies" : "This clip's frame timing is not proven";
+    const guidance = reason === "no-one-rate" ? "so it has no one rate. Leave out --timecode-rate and give --at in seconds."
+      : "so it has no frame numbers or timecode. Give --at in seconds.";
+    super("INVALID_RATE", `${why}, ${guidance}`, {reason, frameTiming});
+  }
+}
+
 export class MissingJobArgumentError extends ContractError {
   constructor(argument: "out" | "file") {
     super("NOT_FOUND", argument === "out" ? "The --out folder does not exist." : "The input file does not exist.", {argument});

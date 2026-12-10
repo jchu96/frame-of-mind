@@ -24,7 +24,8 @@ function fraction(n: bigint, d: bigint): Fraction {
   while (b) [a, b] = [b, a % b];
   return { n: n / a, d: d / a };
 }
-function formatSeconds({ n, d }: Fraction): string {
+export function formatSeconds(value: Fraction): string {
+  const {n, d} = fraction(value.n, value.d);
   let remaining = d;
   let scale = 0;
   for (const prime of [2n, 5n]) {

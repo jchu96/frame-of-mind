@@ -601,9 +601,18 @@ Use `analyze --json` to read the absolute run folder, outcome and accepted count
 from stdout. A partial analysis exits 0. Progress and warnings go to stderr.
 [Command-line JSON contract](docs/MCP_TOOLS.md#command-line-json)
 
-The five local media commands accept `--json` and `--timecode-rate <spec>`.
-They measure constant-rate video from file frame zero. Use whole frames such as
-`2f`, elapsed timecode, or decimal seconds that fall exactly on a frame.
+Use `frame --at` to extract the full-size picture on screen at an instant.
+Give seconds (`1.5`) or elapsed time (`00:00:01.500`) from file zero, with up
+to three decimal places. A still takes time in proportion to the recording's
+length because the command scans picture timing. On a steady clip you can also
+give a frame number (`44f`) or elapsed timecode (`HH:MM:SS:FF` or
+`HH:MM:SS;FF`). On a varying clip, omit `--timecode-rate`. The JSON reply
+gives the picture's exact start in `at`, your input in `requested`, and
+`moved` when the times differ.
+
+The five local media commands accept `--json`. Probe, proxy, slice and verify
+use one proven rate. For cut points and expected durations, use whole frames
+such as `2f`, elapsed timecode, or seconds that fall exactly on a frame.
 Slice includes its first frame and excludes its end. Proxy and slice produce
 H.264 video with mono AAC reference audio. Verify fully decodes the file and
 exits 1 on a frame-count mismatch in text mode. With `--json` it reports `ok: false` and the mismatched range at exit 0. See the [local media procedure](docs/RUNBOOK.md#310-prepare-and-verify-local-media).
