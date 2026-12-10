@@ -28,6 +28,7 @@ import type {
 import { analysisDetailSchema, placedDetailSchema, indexedMomentSchema } from "../domain/schemas.js";
 import {
   clipWindow,
+  evidenceInsideWindow,
   secondsToTimestamp,
   isCanonicalTimestamp,
   timestampToSeconds,
@@ -572,6 +573,18 @@ export class GeminiVideoAnalyzer {
         return second < window.start || second >= window.end ? [] : [line.replace(m[1]!,secondsToTimestamp(second-window.start))];
       }).join("\n");
     }
+    const start = timestampToSeconds(candidate.start);
+    const end = timestampToSeconds(candidate.end);
+    let rangeInstruction: string;
+    if (modelClipClock === "relative") {
+      rangeInstruction = candidate.placementWindow
+        ? `If evidence.timestamp is present, use canonical HH:MM:SS relative to this clip's start; the indexed candidate spans ${start - window.start} through ${end - window.start} seconds in this clip.`
+        : `If evidence.timestamp is present, use canonical HH:MM:SS relative to this clip's start, within the indexed candidate range: at or after ${start - window.start} and before ${end - window.start} seconds in this clip.`;
+    } else {
+      rangeInstruction = candidate.placementWindow
+        ? `If evidence.timestamp is present, use canonical HH:MM:SS within the indexed candidate range ${candidate.start} through ${candidate.end}.`
+        : `If evidence.timestamp is present, use canonical HH:MM:SS within the indexed candidate range: at or after ${candidate.start} and before ${candidate.end}.`;
+    }
     const detailResponseSchema = z.preprocess(
       (raw) => {
         const normalized = normalizeLosslessDetailResponse(raw);
@@ -590,14 +603,15 @@ export class GeminiVideoAnalyzer {
         const timestamp = value.evidence?.timestamp;
         if (!timestamp || !isCanonicalTimestamp(timestamp)) return;
         const seconds = timestampToSeconds(timestamp);
-        if (
-          seconds < timestampToSeconds(candidate.start)
-          || seconds > timestampToSeconds(candidate.end)
-        ) {
+        const outside = candidate.placementWindow
+          ? seconds < start || seconds > end
+          : !evidenceInsideWindow(seconds, start, end);
+        if (outside) {
           context.addIssue({
             code: "custom",
             path: ["evidence", "timestamp"],
             message: "evidence timestamp must fall inside the candidate range",
+            ...(!candidate.placementWindow && { params: { evidenceRange: true } }),
           });
         }
       }),
@@ -661,9 +675,7 @@ export class GeminiVideoAnalyzer {
                   "This rule governs every recipe and field. Keep spoken quotations attributable to the speaker.",
                   "When screen words were present but unreadable, say so in the record.",
                 ] : ["Use details as neutral label/value pairs appropriate to the recipe. Copy relevant visible text and quotes verbatim. Record only steps actually observed."]),
-                modelClipClock === "relative"
-                  ? `If evidence.timestamp is present, use canonical HH:MM:SS relative to this clip's start; the indexed candidate spans ${timestampToSeconds(candidate.start) - window.start} through ${timestampToSeconds(candidate.end) - window.start} seconds in this clip.`
-                  : `If evidence.timestamp is present, use canonical HH:MM:SS within the indexed candidate range ${candidate.start} through ${candidate.end}.`,
+                rangeInstruction,
                 "Keep output concise: title at most 500 characters; kind at most 120; at most 100 details and 100 steps; where.step and where.surface at most 2,000 each. Do not add keys outside the response schema.",
                 ...(candidate.placementWindow ? [candidate.placementWindow.instruction] : []),
                 "If the candidate is ambiguous, outside the recipe, or unsupported on closer inspection, set accepted=false and explain why.",
@@ -890,7 +902,13 @@ export class GeminiVideoAnalyzer {
     try {
       return parseGeminiJson(response.text, schema, label);
     } catch (error) {
-      if (this.jobTransport || !(error instanceof GeminiResponseValidationError)) throw error;
+      if (!(error instanceof GeminiResponseValidationError)) throw error;
+      if (this.jobTransport) {
+        if (phase === "detail" && error.evidenceRangeOnly) {
+          throw new CandidateAnalysisError({ code: "evidence_out_of_range", attempts: 1 });
+        }
+        throw error;
+      }
       let repaired: Pick<GenerateContentResponse, "text" | "usageMetadata">;
       try {
         repaired = await this.generate(
@@ -906,6 +924,9 @@ export class GeminiVideoAnalyzer {
       try {
         return parseGeminiJson(repaired.text, schema, label);
       } catch (repairError) {
+        if (phase === "detail" && repairError instanceof GeminiResponseValidationError && repairError.evidenceRangeOnly) {
+          throw new CandidateAnalysisError({ code: "evidence_out_of_range", attempts: 2 });
+        }
         if (repairError instanceof CandidateAnalysisError) {
           throw repairError.withAttempts(2);
         }

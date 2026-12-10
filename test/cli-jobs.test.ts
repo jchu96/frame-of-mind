@@ -111,7 +111,7 @@ it("job options cannot supply credentials and inspection needs none", async () =
   expect(refuseRead).not.toHaveBeenCalled();
 });
 
-it("released-second-pass-request matches v0.6.8 with and without a surface and preserves thinking configuration", async () => {
+it("released-second-pass-request equals v0.6.8 except the evidence-range sentence, with and without a surface, and preserves thinking configuration", async () => {
   const bodies: string[] = [];
   let surface: string | undefined;
   const fake = provider(body => {
@@ -132,11 +132,17 @@ it("released-second-pass-request matches v0.6.8 with and without a surface and p
 
   expect(await run(startArgs("analyze"))).not.toHaveProperty("thinkingLevel");
   const base = bodies.splice(0);
+  expect(base).toHaveLength(2);
+  const currentRange = "within the indexed candidate range: at or after 00:00:00 and before 00:00:01.";
+  const releasedRange = "within the indexed candidate range 00:00:00 through 00:00:01.";
+  const detailBody = base[1]!;
+  expect(detailBody.split(currentRange)).toHaveLength(2);
   // Complete HTTP body digests from this fixture at tag v0.6.8.
-  expect(base.map(body => createHash("sha256").update(body).digest("hex"))).toEqual([
-    "8548557fde88664b225d4576756704ff87181361408721120776f5d2fcaa2890",
-    "b8dfdafdb2dbb2bf880ddffd65125375d9753c769db44039d6c009363a28945c",
-  ]);
+  // The second body differs only by the evidence-range sentence.
+  expect(createHash("sha256").update(base[0]!).digest("hex"))
+    .toBe("8548557fde88664b225d4576756704ff87181361408721120776f5d2fcaa2890");
+  expect(createHash("sha256").update(detailBody.replace(currentRange, releasedRange)).digest("hex"))
+    .toBe("b8dfdafdb2dbb2bf880ddffd65125375d9753c769db44039d6c009363a28945c");
   for (const body of base) expect(JSON.parse(body).generationConfig).not.toHaveProperty("thinkingConfig");
 
   const args = startArgs("analyze");

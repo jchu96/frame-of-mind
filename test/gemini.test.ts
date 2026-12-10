@@ -1,3 +1,4 @@
+import { JobProviderTransport } from "../src/adapters/job-provider-transport.js";
 import { expectOriginalLanguage } from "./helpers/transcription-request.js";
 import { Readable } from "node:stream";
 import { ApiError, FileState } from "@google/genai";
@@ -785,7 +786,7 @@ describe("GeminiVideoAnalyzer", () => {
     )).resolves.toEqual(validDetailResponse);
     const requestText = JSON.stringify(request?.contents);
     expect(requestText).toContain(
-      "canonical HH:MM:SS within the indexed candidate range 00:00:01 through 00:00:02",
+      "If evidence.timestamp is present, use canonical HH:MM:SS within the indexed candidate range: at or after 00:00:01 and before 00:00:02.",
     );
     expect(JSON.stringify(request?.config?.responseJsonSchema)).not.toMatch(
       /\$schema|maxItems|maxLength|minLength|format/,
@@ -1270,6 +1271,77 @@ describe("GeminiVideoAnalyzer", () => {
     await expect(analyzer.index(activeFile, meeting, recipe))
       .resolves.toEqual(validIndexResponse);
     expect(calls).toBe(2);
+  });
+
+  describe("detail evidence at the window end", () => {
+    const candidate = { ...validIndexResponse.moments[0]!, start: "00:00:12", end: "00:00:18" };
+    const reply = (timestamp: string) => ({ ...validDetailResponse, evidence: { timestamp } });
+
+    function fixture(replies: unknown[], jobTransport?: JobProviderTransport) {
+      const requests: GenerateContentParameters[] = [];
+      const analyzer = new GeminiVideoAnalyzer("fixture", "gemini-test", {
+        jobTransport,
+        generateContent: async parameters => {
+          requests.push(parameters);
+          return { text: JSON.stringify(replies[requests.length - 1]) };
+        },
+      });
+      return { analyzer, requests };
+    }
+
+    it("repairs an end-second reply and keeps evidence at the start second", async () => {
+      // Padding starts the clip at file second 4. Its candidate spans clip seconds 8 to 14.
+      const { analyzer, requests } = fixture([reply("00:00:14"), reply("00:00:08")]);
+      await expect(analyzer.interrogate(activeFile, candidate, undefined, recipe,
+        undefined, undefined, undefined, "relative")).resolves.toEqual(reply(candidate.start));
+      expect(requests).toHaveLength(2);
+      expect(JSON.stringify(requests[0]?.contents)).toContain(
+        "If evidence.timestamp is present, use canonical HH:MM:SS relative to this clip's start, within the indexed candidate range: at or after 8 and before 14 seconds in this clip.",
+      );
+      expect(requests[1]?.config?.systemInstruction).toContain("schema_validation: evidence.timestamp (custom)");
+    });
+
+    it("reports a range failure after two end-second replies", async () => {
+      const { analyzer, requests } = fixture([reply(candidate.end), reply(candidate.end)]);
+      const result = analyzer.interrogate(activeFile, candidate, undefined, recipe);
+      await expect(result).rejects.toBeInstanceOf(CandidateAnalysisError);
+      await expect(result).rejects.toMatchObject({ code: "evidence_out_of_range", attempts: 2, issues: [] });
+      expect(requests).toHaveLength(2);
+    });
+
+    it("keeps a mixed range and title fault as schema validation", async () => {
+      const { analyzer } = fixture([reply(candidate.end), { ...reply(candidate.end), title: "x".repeat(501) }]);
+      await expect(analyzer.interrogate(activeFile, candidate, undefined, recipe)).rejects.toMatchObject({
+        code: "schema_validation", attempts: 2, issues: [
+          { path: "title", code: "too_big" }, { path: "evidence.timestamp", code: "custom" },
+        ],
+      });
+    });
+
+    it("keeps placement inclusive and reports an outside time as schema validation", async () => {
+      const placed = { ...candidate, placementWindow: {
+        start: 12, end: 18, lower: 300, upper: 450, sourceClock: "Source frames.", instruction: "Return placement.",
+      } };
+      const inside = { ...reply(candidate.end), placement: { start: 300, end: 450 } };
+      const outside = { ...reply("00:00:19"), placement: inside.placement };
+      const { analyzer, requests } = fixture([inside, outside, outside]);
+      await expect(analyzer.interrogate(activeFile, placed, undefined, recipe)).resolves.toEqual(inside);
+      expect(JSON.stringify(requests[0]?.contents)).toContain(
+        "If evidence.timestamp is present, use canonical HH:MM:SS within the indexed candidate range 00:00:12 through 00:00:18.",
+      );
+      await expect(analyzer.interrogate(activeFile, placed, undefined, recipe)).rejects.toMatchObject({
+        code: "schema_validation", attempts: 2, issues: [{ path: "evidence.timestamp", code: "custom" }],
+      });
+    });
+
+    it("reports an end-second reply on the job transport after one call", async () => {
+      const job = new JobProviderTransport(2, 16, "provider", () => {}, () => { throw new Error("unexpected upload"); });
+      const { analyzer, requests } = fixture([reply(candidate.end)], job);
+      await expect(analyzer.interrogate(activeFile, candidate, undefined, recipe)).rejects.toMatchObject({
+        code: "evidence_out_of_range", attempts: 1, issues: [],
+      });
+      expect(requests).toHaveLength(1);
+    });
   });
 
   it("repairs canonical detail evidence outside the candidate window", async () => {
