@@ -5,6 +5,33 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.6.17] - 2026-12-09
+
+A release for one question: **what is on screen at this moment?** Through 0.6.16, `frame --at` took a frame number, a timecode label, or seconds that fell exactly on a frame. A time in seconds between two frames was refused, and at 30000/1001 almost every whole second is between frames. A recording whose frame rate varies was refused for every form, with a sentence naming `--timecode-rate from-media`, a flag the caller had not used.
+
+### Changed
+
+- **`frame --at` in seconds gives the picture on screen at that instant:** the last frame whose own time is at or before it. It is never refused for falling between frames. `--at` also takes `HH:MM:SS` and `HH:MM:SS.mmm` from file zero, the form an analysis writes, with two or more digits for hours.
+- **A recording whose frame rate varies now gives a still.** When no one rate is proven for the picture (the rate varies, the gaps are uneven, or the timing cannot be verified), the still is placed on the file's own clock. This is the same test that puts an analysis on that clock. The tool cuts the chosen frame by its own time stamp and reads the stamp back from the encoder. If the two differ, the command fails and writes nothing.
+- **The reply.** The `frame` JSON gains `requested` (the `--at` text, unchanged) and `moved` (true when the instant was not on the frame's own start). On a recording with no one proven rate, `at` is `{"clock": "source", "unit": "tick", "count", "tick", "seconds"}`. `count` is the frame's own stamp in the stream's time unit `tick`, and `seconds` is the same instant, a decimal when it terminates and otherwise `n/d`. The reply also carries `frameTiming`, the report `probe` gives. The text line says `(asked …)` when the still moved. On the file's own clock it states the count and says either "The frame rate varies" or "The frame timing is not proven", so there is no frame number.
+- **Refusals on a recording with no one proven rate.** A frame number or a timecode label is refused because the clip has no frame numbers or timecode. `--timecode-rate` is refused because the clip has no one rate. Both use code `INVALID_RATE` with `details.reason` (`no-frame-numbers` or `no-one-rate`) and `details.frameTiming`, and the sentence also appears in the `--json` error.
+- **`proxy`, `slice` and `verify`** still need one proven rate. They now say "This clip has no one proven frame rate (…). <command> needs one." in place of a sentence naming `--timecode-rate from-media`. Codes and exits are unchanged.
+
+### Not changed
+
+- `frame --at Nf` and a timecode label on a steady clip give the same picture bytes, the same `at` object and the same text line as 0.6.16, apart from the two added fields.
+- `slice --from/--to`, `proxy`, `verify`, `probe`, `analyze`, `transcribe`, run folders and manifests are unchanged. No flag is added, no rate is guessed and no provider is called.
+- Contract version 1, additive. A reader that refuses unknown fields must allow `requested`, `moved` and `frameTiming` in the `frame` reply, and the second shape of `at`.
+
+### Cost
+
+- On a recording whose frame rate varies, the time scan is the one `frame` already runs on a steady clip. The cut decodes only near the chosen frame. A still takes time in proportion to the recording's length.
+
+### What was run, and what was not
+
+- The release owner ran the pull request's head on made-up clips, with no provider and no upload: 26 of 26 checks passed. On a varying clip with B-frames and a four-second hole, and on a two-rate clip, each still was the last frame at or before the asked instant. Each reply stated that frame's stamp, and each picture matched an independent decode byte for byte. The refusals named no flag the caller had not used. On a steady 30000/1001 clip, `--at 44f` and a drop-frame timecode gave the same bytes, reply and text line as 0.6.16, and `1.5` gave frame 44, marked moved. A still at 5:00 of ten minutes of varying 1080p took 19 seconds. The same position on a steady clip took 39 seconds in 0.6.16.
+- Not run outside made-up clips: a camera or screen recording from the field.
+
 ## [0.6.16] - 2026-12-09
 
 A release for one question: **what did a run cost?** Through 0.6.15 a run folder held each pass's token counts summed (`tokenUsage`) and the JSON reply a grand total (`tokens`), but not the requests behind them. A resend after a provider status, a resend after no reply and a repair of a reply that did not validate were folded into one figure; the transcript and calibration requests had no record of their own; a failed run recorded no usage at all; and the second engine's token counts were not read.
