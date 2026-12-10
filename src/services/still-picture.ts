@@ -15,6 +15,7 @@ function choosePicture({frames, tick}: TickVideo, ms: bigint) {
     if (pts >= 0n) pictures.push({pts, frame});
   }
   if (!pictures.length) throw new ContractError("DECODE_FAILED", "No picture frame has a time at or after file zero.");
+  pictures.sort((a, b) => a.pts < b.pts ? -1 : a.pts > b.pts ? 1 : 0);
   if (pictures.some((picture, i) => picture.pts === pictures[i - 1]?.pts)) {
     throw new ContractError("DECODE_FAILED", "Two picture frames share one time stamp, so frame cannot place a still on this clip.");
   }
@@ -56,7 +57,8 @@ export async function cutTickPicture(input: Recording, info: TickVideo, ms: bigi
     "-stats_enc_pre:v", "pipe:1", "-stats_enc_pre_fmt:v", "{ptsi} {tbi}", ...outputArgs],
     {signal, timeoutMs: decodeBudget(Number(relativeUs - seekUs) / 1000000 + 2)});
   const stamp = /^(-?\d+) (\d+)\/(\d+)(?:\r?\n)?$/.exec(encoded);
-  if (!stamp || BigInt(stamp[2]!) <= 0n || BigInt(stamp[3]!) <= 0n) {
+  if (!stamp || BigInt(stamp[2]!) <= 0n || BigInt(stamp[3]!) <= 0n ||
+      BigInt(stamp[1]!) * BigInt(stamp[2]!) * d !== n * BigInt(stamp[3]!)) {
     throw new ContractError("DECODE_FAILED", "The cut picture's time differs from the chosen frame.");
   }
   return {at: {clock: "source", unit: "tick", count: String(pts), tick, seconds: formatSeconds({n, d})}, moved};

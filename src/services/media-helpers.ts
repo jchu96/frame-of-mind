@@ -192,7 +192,7 @@ async function still(input: Recording, flags: MediaOptions, signal?: AbortSignal
         : position("--at", requested, info);
       if (at.frames >= info.duration.frames) throw new ContractError("INVALID_INPUT", "Frame lies outside the decoded video.");
       await grab(input, staged, info, at, signal);
-      const moved = time.form === "ms" && Number(time.ms) / 1000 * (info.rate.num / info.rate.den) !== Number(at.frames);
+      const moved = time.form === "ms" && time.ms * BigInt(info.rate.num) !== at.frames * period;
       return {kind, output, at: display(at, info.dropFrame), ...await checkImage(staged, info, signal), requested, moved};
     }
     const varying = inspection.varying;
