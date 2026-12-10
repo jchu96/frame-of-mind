@@ -113,6 +113,20 @@ function convertEntry<C extends MediaClock>(clock: C, entry: ReturnType<typeof s
   return fromTimecode(clock, entry.value, rate, dropFrame);
 }
 
+/** A still may be requested between two frame boundaries. */
+export function parseStillTime(value: string): {form: "ms"; ms: bigint} | {form: "frames" | "timecode"} {
+  const elapsed = /^(\d{2,}):([0-5]\d):([0-5]\d(?:\.\d{1,3})?)$/.exec(value);
+  if (elapsed && value.trim() === value) {
+    return {form: "ms", ms: BigInt(elapsed[1]!) * 3600000n + BigInt(elapsed[2]!) * 60000n + BigInt(parseSecondsMs(elapsed[3]!))};
+  }
+  try {
+    const entry = strictEntry(value, "--at");
+    return entry.form === "milliseconds" ? {form: "ms", ms: BigInt(entry.value)} : {form: entry.form};
+  } catch {
+    throw new ContractError("INVALID_INPUT", "Accepted --at forms: non-negative seconds (at most three decimals), HH:MM:SS(.mmm), Nf whole frames, or HH:MM:SS:FF / HH:MM:SS;FF at a declared video rate.");
+  }
+}
+
 export function parseFilePosition<C extends FileClock>(clock: C, flag: string, value: string, rate: FrameRate, dropFrame?: boolean): ExactTime<C> {
   return convertEntry(clock, strictEntry(value, flag), rate, dropFrame);
 }
