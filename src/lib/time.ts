@@ -14,6 +14,10 @@ export function timestampToSeconds(value: string): number {
   return hours * 3600 + minutes * 60 + seconds;
 }
 
+export function evidenceInsideWindow(seconds: number, startSeconds: number, endSeconds: number): boolean {
+  return startSeconds <= seconds && seconds < endSeconds;
+}
+
 export function secondsToTimestamp(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) {
     throw new Error("Cannot render a negative or non-finite timestamp.");

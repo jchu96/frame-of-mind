@@ -24,14 +24,21 @@ export interface GeminiProviderSchema {
 
 export class GeminiResponseValidationError extends CandidateAnalysisError {
   override readonly name: string = "GeminiResponseValidationError";
+  readonly #evidenceRangeOnly: boolean;
+
+  get evidenceRangeOnly(): boolean {
+    return this.#evidenceRangeOnly;
+  }
 
   constructor(
     label: string,
     code: "response_missing" | "invalid_json" | "schema_validation",
     issues: readonly CandidateValidationIssue[] = [],
     attempts: 1 | 2 = 1,
+    evidenceRangeOnly = false,
   ) {
     super({ code, attempts, ...(issues.length ? { issues: [...issues] } : {}) }, label);
+    this.#evidenceRangeOnly = evidenceRangeOnly;
   }
 }
 
@@ -59,7 +66,10 @@ export function parseGeminiJson<T>(
 
   const result = schema.safeParse(decoded);
   if (!result.success) {
-    const issues = result.error.issues.slice(0, 3).map((issue) => ({
+    const allIssues = result.error.issues;
+    const first = allIssues[0];
+    const evidenceRangeOnly = allIssues.length === 1 && first?.code === "custom" && first.params?.evidenceRange === true;
+    const issues = allIssues.slice(0, 3).map((issue) => ({
       path: sanitizeIssuePath(issue.path),
       code: sanitizeIssueCode(issue.code),
     }));
@@ -67,6 +77,8 @@ export function parseGeminiJson<T>(
       label,
       "schema_validation",
       issues,
+      1,
+      evidenceRangeOnly,
     );
   }
   return result.data;

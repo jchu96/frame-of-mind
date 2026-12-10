@@ -1409,6 +1409,12 @@ codes; it never echoes the rejected value. The same full local schema validates
 the second response. There is no third request, coercion, truncation, or silent
 field deletion.
 
+An evidence time must be at or after its window's start second and before its
+end second. A reply on or past the end second is regenerated once and a
+candidate still lost is listed as `evidence_out_of_range` with `attempts: 2`. A
+run through the job transport is not regenerated; there such a candidate is
+listed with `attempts: 1`. The tool never moves a time into the window.
+
 A timestamp ending in `.000` is normalized to whole seconds because the change
 is lossless. A non-zero millisecond timestamp is regenerated, not rounded. An
 overlong optional field is regenerated or that candidate fails; it is never

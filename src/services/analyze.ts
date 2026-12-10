@@ -103,7 +103,7 @@ import { extractScreenshot } from "./screenshots.js";
 import { buildContactSheet, CONTACT_SHEET_MAX_TILES } from "./contact-sheet.js";
 import { buildTimes, renderClockTime, writeArtifacts, writeFailureManifest } from "./artifacts.js";
 import { extractDetailStills, unavailableStillWarning, unreadScreenTextWarning } from "./detail-stills.js";
-import { clipWindow, secondsToTimestamp, timestampToSeconds } from "../lib/time.js";
+import { clipWindow, evidenceInsideWindow, secondsToTimestamp, timestampToSeconds } from "../lib/time.js";
 import { mapWithConcurrency } from "../lib/concurrency.js";
 import {
   analysisOutcomeSchema,
@@ -2218,7 +2218,7 @@ export function assertEvidenceWithinCandidate(
 ): void {
   if (!evidenceTimestamp) return;
   const evidence = timestampToSeconds(evidenceTimestamp);
-  if (evidence < timestampToSeconds(candidateStart) || evidence > timestampToSeconds(candidateEnd)) {
+  if (!evidenceInsideWindow(evidence, timestampToSeconds(candidateStart), timestampToSeconds(candidateEnd))) {
     throw new CandidateAnalysisError({
       code: "evidence_out_of_range",
       attempts: 1,
