@@ -716,6 +716,8 @@ video end are counted in `outOfRange`, before the moment limit; unknown
 duration leaves all candidates eligible and the summary says the guard did
 not run.
 
+Each candidate set aside before grading is listed in `analysis-outcome.json` under `setAside`, in first-pass order: its number in the first pass, the times it stated (a Gemini moment's `start` and `end` on the clock of the file it was sent; a row's `candidateId`, `startCount` and `endCount`) and a code. `window_outside_recording` means the proposer stated a time that does not exist in what it was sent: Gemini is always sent only the recording or its cut, and the second engine only the cut on a ranged run. A Gemini first-pass reply with such a moment is regenerated once, as any invalid reply is; the job transport does not regenerate. A moment still outside after that is set aside, and the run is `partial`. `window_outside_range` means a caller's file or a library search over whole recordings gave a window outside the range asked for; it is recorded and does not make the run partial. No window is moved into the recording.
+
 ### 3.7 Observe progress
 
 For automation, run `analyze --json` and read `runFolder` from stdout. Check

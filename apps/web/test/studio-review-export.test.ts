@@ -4,6 +4,7 @@ import { versionedRunImportSchema } from "../../../src/domain/schemas";
 import {
   buildReviewBundle,
   buildReviewMarkdown,
+  coverageNotice,
   reviewBundleFilename,
 } from "../server-local/studio-ui/review-export";
 import { runFixture } from "./fixtures";
@@ -33,6 +34,16 @@ function storedFixture(): StoredRun {
 }
 
 describe("Studio review exports", () => {
+  test("explains past-end coverage and exports the stated times", () => {
+    const run = storedFixture();
+    const entry = {ordinal:2, code:"window_outside_recording" as const, start:"00:01:00", end:"00:01:05"};
+    run.outcome = {schemaVersion:2, runId:run.runId, status:"partial", setAside:[entry], failures:[],
+      candidates:{indexed:2, selected:1, validated:1, accepted:1, rejected:0, failed:0, omittedByLimit:0, outOfRange:1}};
+    const notice = "Partial analysis: 1 indexed candidate(s) were stated past the end of the recording and were never graded; their numbers and stated times are in `analysis-outcome.json`.";
+    expect(coverageNotice(run)).toBe(notice);
+    expect(buildReviewMarkdown(run)).toContain(notice);
+    expect(buildReviewBundle(run)).toMatchObject({outcome:{setAside:[entry]}});
+  });
   test("builds an allowlisted portable pair without projection or injected fields", () => {
     const run = storedFixture() as StoredRun & Record<string, unknown>;
     run.untrustedProjectionField = "not exported";

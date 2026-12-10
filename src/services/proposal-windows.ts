@@ -2,7 +2,14 @@ import { modelProposalSpan, type Candidate } from "../domain/candidates.js";
 import type { RangeClock } from "../domain/range-clock.js";
 import type { IndexedMoment } from "../domain/types.js";
 import { boundIndex } from "../domain/source-bound.js";
-import { secondsToTimestamp } from "../lib/time.js";
+import { secondsToTimestamp, timestampToSeconds } from "../lib/time.js";
+
+/** Row windows have already passed their native-count bounds check. Only
+ * model moments need to be placed on the source grid here. */
+export function windowOutsideRecording(moment: Pick<IndexedMoment, "start" | "end">, clock: RangeClock | undefined, duration?: number) {
+  return (duration !== undefined && timestampToSeconds(moment.start) >= duration)
+    || (clock !== undefined && modelProposalSpan(clock, moment) === undefined);
+}
 
 export function latestPosition(row: Candidate, edge: "start" | "end") {
   return row.chain.findLast(pass => pass.edge === edge)?.at ?? row[edge];

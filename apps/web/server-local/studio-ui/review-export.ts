@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { pastEndCount, pastEndReason, setAsideEntrySchema } from "../../../../src/domain/analysis-outcome.js";
 import { actorSchema, candidateSchema } from "../../../../src/domain/candidates.js";
 import { itemProvenance, proposalEdgesSchema } from "../../../../src/domain/proposal-edges.js";
 import { enginePlanSchema, engineItemsSchema } from "../../../../src/domain/engine-plan.js";
@@ -180,6 +181,7 @@ function allowlistedOutcome(run: StoredRun) {
   // and the allowlist keeps it that way if the contract ever grows.
   return {
     outcome: {
+      ...(outcome.schemaVersion === 2 && outcome.setAside && {setAside:outcome.setAside.map(entry => setAsideEntrySchema.parse(entry))}),
       failures: outcome.failures.map(f => ({...failureFields.parse(f),candidateOrdinal:f.candidateOrdinal,start:f.start,end:f.end,code:f.code,attempts:f.attempts,
         ...(f.issues && {issues:f.issues.map(({path,code}) => ({path,code}))}), ...("exactSpan" in f && {exactSpan:exactSpanSchema.parse(f.exactSpan)})})),
       schemaVersion: outcome.schemaVersion,
@@ -202,7 +204,9 @@ function allowlistedOutcome(run: StoredRun) {
 export function coverageNotice(run: StoredRun): string | undefined {
   const outcome = run.outcome;
   if (!outcome || outcome.status === "complete") return undefined;
+  const pastEnd = pastEndCount(outcome);
   const reasons = [
+    pastEnd ? pastEndReason(pastEnd, "`analysis-outcome.json`") : "",
     outcome.candidates.failed > 0
       ? `${outcome.candidates.failed} candidate response(s) failed validation and were excluded`
       : "",
