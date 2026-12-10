@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { assertVisibleTextContrast } from "./support/contrast";
 
 const origin = process.env.FRAME_OF_MIND_HOSTED_SIGN_IN_ORIGIN;
@@ -20,6 +20,24 @@ test.use({
     ? { "cf-access-jwt-assertion": accessToken }
     : undefined,
 });
+
+// The Sign out button is server-rendered, so a click that lands before the
+// page has hydrated is dropped and nothing follows it. Click until the sign-out
+// request leaves the page. What that request does afterwards is never retried.
+async function clickSignOut(page: Page): Promise<void> {
+  let attempts = 0;
+  await expect(async () => {
+    attempts += 1;
+    await Promise.all([
+      page.waitForRequest(
+        (request) => new URL(request.url()).pathname === "/api/auth/sign-out",
+        { timeout: 2_000 },
+      ),
+      page.getByRole("button", { name: "Sign out" }).click({ timeout: 2_000 }),
+    ]);
+  }).toPass({ timeout: 20_000 });
+  if (attempts > 1) console.log(`HOSTED_SIGN_OUT click_attempts=${attempts}`);
+}
 
 test.describe(`hosted sign-in (${mode})`, () => {
   test("keeps sign-in text legible in light and dark schemes", async ({ page }) => {
@@ -102,7 +120,7 @@ test.describe(`hosted sign-in (${mode})`, () => {
     await page.goto("/sign-in");
     await page.getByRole("button", { name: "Continue with GitHub" }).click();
     await page.waitForURL((url) => url.origin === origin && url.pathname === "/");
-    await page.getByRole("button", { name: "Sign out" }).click();
+    await clickSignOut(page);
     await page.waitForURL((url) => url.origin === origin && url.pathname === "/sign-in");
 
     const sessionResponse = await page.request.get("/api/session", {
@@ -126,7 +144,7 @@ test.describe(`hosted sign-in (${mode})`, () => {
         body: JSON.stringify({ code: "SIGN_OUT_UNAVAILABLE" }),
       });
     });
-    await page.getByRole("button", { name: "Sign out" }).click();
+    await clickSignOut(page);
     await expect(page.getByText("Could not sign out", { exact: true })).toBeVisible();
     expect(new URL(page.url()).pathname).toBe("/");
   });
