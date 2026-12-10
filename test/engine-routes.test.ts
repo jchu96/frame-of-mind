@@ -36,13 +36,14 @@ async function fixture(account:TwelveLabsAccount = new TwelveLabsAccount(), deco
   const geminiRequests: string[] = [];
   const geminiFiles = new Set<string>();
   const model = "gemini-fixture";
+  const detailReply = vi.fn((): unknown => verdict);
   const moments = [1,7,14].map(n => ({start:"00:00:" + String(n).padStart(2,"0"),end:"00:00:" + String(n+2).padStart(2,"0"),
     summary:"CLAIM_FIXTURE",surface:"SURFACE_FIXTURE",kind:"fixture",importance:"high"}));
   const adapter = new GeminiVideoAnalyzer("synthetic-gemini-key",model,{generateContent:async req => {
     const wire = JSON.stringify(req);
     geminiRequests.push(wire);
     events.push("wire:gemini");
-    return {text:JSON.stringify(wire.includes("Index fixture.") ? {matchNotes:"Fixture.",moments} : wire.includes("placement") ? account.placedVerdict() : verdict)};
+    return {text:JSON.stringify(wire.includes("Index fixture.") ? {matchNotes:"Fixture.",moments} : wire.includes("placement") ? account.placedVerdict() : detailReply())};
   }});
   const media: AnalysisVideoAnalyzer = {
     model, async upload(path) {
@@ -76,8 +77,30 @@ async function fixture(account:TwelveLabsAccount = new TwelveLabsAccount(), deco
   const run = (overrides:Record<string,unknown>={}) => new AnalysisOrchestrator(deps).analyze({...options,...overrides},{
     progress:{report:event=>{if(event.message) events.push(event.message)}},
   });
-  return {run,account,events,geminiRequests,candidatesFile,root,video,deps,options,recipe:options.recipe};
+  return {run,account,events,geminiRequests,detailReply,candidatesFile,root,video,deps,options,recipe:options.recipe};
 }
+
+it.each([
+  ["complete", "00:00:02"],
+  ["partial", "00:00:03"],
+] as const)("records a %s run after regenerating end-second evidence", async (status, secondReply) => {
+  const f = await fixture();
+  // Only the first candidate (seconds 1–3) needs repair. The other two grade normally.
+  f.detailReply.mockReturnValueOnce({ ...verdict, evidence: { timestamp: "00:00:03" } })
+    .mockReturnValueOnce({ ...verdict, evidence: { timestamp: secondReply } });
+  const run = await f.run({ twelvelabsKey: undefined });
+  expect(run.outcome.status).toBe(status);
+  expect(f.detailReply).toHaveBeenCalledTimes(4);
+  if (status === "complete") {
+    expect(run.outcome.failures).toEqual([]);
+    expect(run.analysis.items).toHaveLength(3);
+    expect(run.analysis.items[0]?.result.evidence?.timestamp).toBe(secondReply);
+  } else {
+    expect(run.analysis.items).toHaveLength(2);
+    expect(run.outcome.failures).toMatchObject([{ candidateOrdinal: 1, code: "evidence_out_of_range", attempts: 2 }]);
+    expect(run.outcome.failures[0]).not.toHaveProperty("issues");
+  }
+});
 
 it.each([
   [{}, "twelvelabs", "gemini"], [{proposer:"gemini",grader:"twelvelabs"},"gemini","twelvelabs"],
