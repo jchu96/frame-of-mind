@@ -38,6 +38,8 @@ analysis. See [ADR 0015](../adr/0015-derived-transcript-from-recording-audio.md)
 
 ## 2026-11-18 — Temporary production audit exception
 
+**Removed 2026-12-16.** GitHub withdrew the advisory on 2026-11-18; the audit passes with no exception.
+
 Accept only `GHSA-fc5q-39xc-vjpf` in the CI audit step: no patched picomatch
 release exists, no user-, recipe-, or provider-supplied pattern reaches a glob
 matcher, and no vulnerable matcher code appears in the CLI dependency bundle,
