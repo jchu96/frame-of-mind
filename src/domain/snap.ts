@@ -64,9 +64,9 @@ const WINDOW_MS = 10;
 const BLOCK = 1000;
 const FIND_DB = 10;
 const EDGE_DB = 1.5;
-// Rumble and hum can hide quiet speech. When they raise the floor by this much for at least half of the windows,
-// the whole measurement uses the level after a 300 Hz high-pass. Room tone and hiss differ by about 5 dB and keep
-// the full band: the high-pass moves their edges outward. One choice per measurement, so no run mixes the two.
+// Rumble and hum can hide quiet speech. When they raise at least half of the local floors by this much, edges are
+// found after a 300 Hz high-pass. Room tone and hiss differ by about 5 dB and keep the full band: the high-pass
+// moves their edges outward. One choice per measurement, so no run or reported level mixes the two.
 const LOW_SOUND_DB = 8;
 // One 2-pole Butterworth high-pass section at 300 Hz for 8 kHz samples; the meter runs two in series.
 const HIGH_PASS = (() => {
@@ -91,7 +91,7 @@ export class SpeechMeter {
   private samples = 0;
   private squares = 0;
   private voiceSquares = 0;
-  private delay: number[] | undefined;
+  private readonly delay = [0, 0, 0, 0];
   bytes = 0;
 
   constructor(firstSample: number) {
@@ -114,8 +114,7 @@ export class SpeechMeter {
   private sample(unsigned: number) {
     const sample = unsigned >= 32768 ? unsigned - 65536 : unsigned;
     const { b0, b1, a1, a2 } = HIGH_PASS;
-    // Start settled on the first sample: a slice can open on an offset, and a step there would read as sound.
-    const delay = this.delay ??= [-b0 * sample, b0 * sample, 0, 0];
+    const { delay } = this;
     let voice = sample;
     for (let i = 0; i < 4; i += 2) {
       const input = voice;
@@ -130,7 +129,8 @@ export class SpeechMeter {
     const { length } = this.envelope;
     for (const [blocks, squares] of [[this.envelope.blocks, this.squares], [this.envelope.voiceBlocks!, this.voiceSquares]] as const) {
       if (length % BLOCK === 0) blocks.push(new Float32Array(BLOCK));
-      blocks[blocks.length - 1]![length % BLOCK] = decibels(squares);
+      // The filter settles within the first window; a slice can open mid-wave, and that step is not sound.
+      blocks[blocks.length - 1]![length % BLOCK] = length === 0 && blocks === this.envelope.voiceBlocks ? -96 : decibels(squares);
     }
     this.envelope.length++;
     this.squares = this.voiceSquares = this.samples = 0;
@@ -146,6 +146,8 @@ export type Boundaries = {
   start: (Boundary & { coreStartMs: number; coreEndMs: number })[];
   end: Boundary[];
   precisionMs: 50 | 200;
+  /** Only when edges come from the high-pass: what the full band hears, so a quiet mark can require silence in both. */
+  fullBandStart?: Boundaries["start"];
 };
 
 const levelAt = (blocks: Float32Array[], i: number) => blocks[Math.floor(i / BLOCK)]![i % BLOCK]!;
@@ -185,17 +187,18 @@ function localFloors(blocks: Float32Array[], length: number): Float32Array {
 }
 
 export function classify(envelope: Envelope): Boundaries {
-  const { startMs, length, voiceBlocks } = envelope;
-  let { blocks } = envelope;
-  let floors = localFloors(blocks, length);
-  if (voiceBlocks) {
-    const voiceFloors = localFloors(voiceBlocks, length);
-    const masked = floors.reduce((count, floor, i) => count + Number(floor - voiceFloors[i]! >= LOW_SOUND_DB), 0);
-    if (masked > 0 && masked * 2 >= length) {
-      blocks = voiceBlocks;
-      floors = voiceFloors;
-    }
-  }
+  const { length, blocks, voiceBlocks } = envelope;
+  const floors = localFloors(blocks, length);
+  const full = findRuns(envelope, blocks, floors);
+  if (!voiceBlocks) return full;
+  const voiceFloors = localFloors(voiceBlocks, length);
+  const masked = floors.reduce((count, floor, i) => count + Number(floor - voiceFloors[i]! >= LOW_SOUND_DB), 0);
+  if (!masked || masked * 2 < length) return full;
+  return { ...findRuns(envelope, voiceBlocks, voiceFloors), fullBandStart: full.start };
+}
+
+function findRuns(envelope: Envelope, blocks: Float32Array[], floors: Float32Array): Boundaries {
+  const { startMs, length } = envelope;
   const level = (i: number) => levelAt(blocks, i);
   const above = (i: number, db: number) => level(i) > floors[i]! + db;
   const ms = (i: number) => startMs + i * WINDOW_MS;

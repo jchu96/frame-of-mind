@@ -9,7 +9,8 @@ A change for one fault: **low rumble hid quiet speech.** The quiet-line marks an
 
 ### Changed
 
-- **When low sound sets the floor, level is measured after a 300 Hz high-pass.** The tool now meters both the whole band and the filtered sound. When the first floor stands 8 dB or more above the second for at least half of the audio measured, the second is used throughout, for the quiet-line marks, `snap` and `--snap speech`. `floorDbfs` and `speechAboveFloorDb` then describe the filtered sound.
+- **When low sound sets the floor, level is measured after a 300 Hz high-pass.** The tool now meters both the whole band and the filtered sound. When at least half of the first measure's local floors stand 8 dB or more above the second's, `snap` and `--snap speech` take every edge from the second, and `floorDbfs` and `speechAboveFloorDb` describe the filtered sound.
+- **On such a recording a line is marked `quiet` only when neither measure hears sound in it,** so no line is marked that was not marked before.
 
 ### Not changed
 
@@ -25,11 +26,12 @@ A change for one fault: **low rumble hid quiet speech.** The quiet-line marks an
 | Synthetic, traffic (of 128) | 71 | 92 |
 | Synthetic, clean, hiss and room tone (of 264) | 213 | 213 |
 | Three real meetings, table microphone: edges within 100 ms (of 412) | 46 | 92 |
-| The same, spoken remarks wrongly marked quiet (of 215) | 24 | 11 |
+| The same, spoken remarks wrongly marked quiet (of 215) | 24 | 6 |
 | The same meetings, close microphones: edges within 100 ms (of 412) | 151 | 149 |
 
 - The meetings are from the AMI Meeting Corpus (CC BY 4.0), checked against its word times, which are themselves approximate. None of its audio or text is in this repository.
-- Still open: rumble in less than half of a recording is measured as before; a strong tone near the voice (150 Hz, say) can still hide quiet speech; from a table microphone about two edges in three have no boundary, and traffic can still place an edge up to about 210 ms outside the remark.
+- An edge found before can be lost on such a recording, when its sound is mostly low: the result is then `no-boundary`.
+- Still open: rumble that raises fewer than half of the local floors is measured as before; a strong tone near the voice (150 Hz, say) can still hide quiet speech; from a table microphone about two edges in three have no boundary, and traffic can still place an edge up to about 210 ms outside the remark.
 
 ## [0.6.19] - 2026-12-10
 

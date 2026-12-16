@@ -849,9 +849,9 @@ The tool finds speech 10 dB above the local noise floor and follows each edge
 out to 1.5 dB above that floor. On synthetic speech with steady noise 32 dB
 below speech, no edge cut more than one frame into a word. One edge extended
 84 ms outward.
-Rumble and mains hum can hide quiet speech. When they raise the local floor by
-8 dB or more for at least half of the audio measured, the tool measures the
-level after a 300 Hz high-pass filter. Other recordings are measured as before.
+Rumble and mains hum can hide quiet speech. When they raise at least half of the
+local floors (one per 10 ms window, over 30 s) by 8 dB or more, the tool finds
+edges after a 300 Hz high-pass filter. Other recordings are measured as before.
 The filter is gradual: a strong tone near the voice, such as 150 Hz, can still
 hide quiet speech.
 On three real meetings from the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/)

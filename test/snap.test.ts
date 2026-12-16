@@ -199,24 +199,43 @@ test.each([["silence", 0], ["hiss", 0.002]])("speech at normal level over %s kee
   expect(classify(envelope)).toEqual(released);
 });
 
-test("a low-sound difference that comes and goes never changes the measure inside a word", () => {
-  // The two floors differ by 8.5 dB early on and by 7.5 dB later; the word lies across the change.
+/** A 120 ms low-pitched sound that stands out over the full band but not after the high-pass. */
+function lowWord(earlyWindows: number) {
   const blocks = [0, 1, 2].map(() => new Float32Array(1000).fill(-51.5));
   const voiceBlocks = [0, 1, 2].map(() => new Float32Array(1000).fill(-59));
-  voiceBlocks[0]!.fill(-60, 0, 600);
+  voiceBlocks[0]!.fill(-60, 0, earlyWindows);
   blocks[1]!.fill(-40, 496, 508);
   voiceBlocks[1]!.fill(-52, 496, 508);
-  const envelope = { blocks, startMs: 0, length: 3000 };
-  const released = classify(envelope);
-  expect(released.start).toHaveLength(1);
-  // Either measure is taken whole: here the early difference covers half of the windows or more, or it does not.
-  expect([released, classify({ ...envelope, blocks: voiceBlocks })]).toContainEqual(classify({ ...envelope, voiceBlocks }));
+  return { blocks, voiceBlocks, startMs: 0, length: 3000 };
+}
+
+test("one measure finds every edge of a recording, and a line is quiet only when neither measure hears it", async () => {
+  const line = { start: "00:00:14", end: "00:00:16", text: "words", speaker: "Speaker 1" };
+  const quiet = async (edges: Boundaries) => (await markQuietLines([line] as never, edges, () => {})).segments[0]!.quiet;
+  // Half of the floors or more differ by 8 dB: the high-pass finds the edges, and here it finds none.
+  const masked = classify(lowWord(600));
+  expect(masked.start).toEqual([]);
+  expect(masked.fullBandStart).toHaveLength(1);
+  expect(await quiet(masked)).toBeUndefined();
+  expect(await quiet({ ...masked, fullBandStart: [] })).toBe(true);
+  // Never by that much: the full band alone.
+  const plain = classify(lowWord(0));
+  expect(plain.start).toHaveLength(1);
+  expect(plain).not.toHaveProperty("fullBandStart");
 });
 
-test("a measurement that opens on a constant offset hears no sound at its first sample", () => {
-  const meter = new SpeechMeter(0);
-  const pcm = Buffer.alloc(16000);
-  for (let i = 0; i < 8000; i++) pcm.writeInt16LE(3277, i * 2);
-  meter.write(pcm);
-  expect(meter.finish()!.voiceBlocks![0]!.subarray(0, 100).every(level => level === -96)).toBe(true);
-});
+test.each([["a constant offset", () => 0.1], ["a rising 50 Hz wave", (t: number) => 0.1 * Math.sin(2 * Math.PI * 50 * t)]])(
+  "a slice that opens on %s keeps the first onset", (_, bed) => {
+    const pcm = Buffer.alloc(4 * 16000);
+    for (let i = 0; i < pcm.length / 2; i++) {
+      const t = i / 8000, burst = t >= 0.25 && t < 0.75 ? 0.5 * Math.sin(2 * Math.PI * 1000 * t) : 0;
+      pcm.writeInt16LE(Math.round(32767 * (bed(t) + burst)), i * 2);
+    }
+    const meter = new SpeechMeter(20 * 8000);
+    meter.write(pcm);
+    const edges = classify(meter.finish()!);
+    expect(edges.fullBandStart).toBeDefined();
+    const result = select(edges, "start", 20000);
+    expect(result.status).toBe("snapped");
+    if (result.status === "snapped") expect(Math.abs(20000 + result.shiftMs - 20250)).toBeLessThanOrEqual(20);
+  });
