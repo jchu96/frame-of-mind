@@ -7,6 +7,7 @@
 - `docs/CREDENTIALS.md`: Gemini Developer API and future Vertex authentication.
 - `docs/RECIPES.md`: built-in/custom analysis intent.
 - `docs/VIDEO_UNDERSTANDING.md`: Gemini video/prompt behavior and deep-analysis boundaries.
+- `docs/AUDIO_CHOICES.md`: audio models compared, measured results and what is untested.
 - `docs/ARTIFACT_COMPOSITION.md`: evidence-to-issue/SOP/explainer/coaching/Q&A quality contract.
 - `docs/PROVIDERS.md`: Bluedot, Granola MCP/API, and local context contracts.
 - `docs/WEB_WORKSPACE.md`: local Nuxt/SQLite projection and import runbook.
