@@ -836,7 +836,7 @@ windowed` and `transcript clock unverified`; no offset is rounded.
 
 With `--snap speech`, a candidate chain can supply a first-word start from the second engine or a word end from an editor transcript. Read the evidence on each edge. When the sound-only search finds clean sound, “sound agrees with word” and “sound alone, word disagrees” both keep its position and radius. The signed trial windows (sound minus word) include −150 through +150 ms for starts and −120 through +80 ms for ends. If the sound-only search misses and the latest claim is an eligible word, a second search inside the word’s radius can still measure an agreeing boundary. Otherwise the word fills the miss. A latest word can also replace a disagreeing noisy measurement. “Word alone” keeps the author’s radius beside the tool’s wider estimate and has no measured frame. A miss with neither source says “no sound boundary, no usable word”. Standalone snap reports the sound-only result. See [word passes and host duties](docs/ENGINE_CONTRACT.md#hand-over-words-from-a-host-transcript).
 
-All speech-edge measurements and trial figures in this section are from synthetic voices only. No real room has been measured. Check a noisy edge before cutting.
+The speech-edge measurements and trial figures in this section are from synthetic voices, except where a real room is named. Check a noisy edge before cutting.
 
 A model end can land on the next remark. Add `--snap speech` to search the local
 audio for the earliest end followed by a pause. A start uses the latest onset
@@ -848,12 +848,22 @@ and the result lists those edges as alternatives.
 The tool finds speech 10 dB above the local noise floor and follows each edge
 out to 1.5 dB above that floor. On synthetic speech with steady noise 32 dB
 below speech, no edge cut more than one frame into a word. One edge extended
-84 ms outward. Real-room accuracy still needs measurement.
+84 ms outward.
+Rumble and mains hum can hide quiet speech. When they raise at least half of the
+local floors (one per 10 ms window, over 30 s) by 8 dB or more, the tool finds
+edges after a 300 Hz high-pass filter. Other recordings are measured as before.
+The filter is gradual: a strong tone near the voice, such as 150 Hz, can still
+hide quiet speech.
+On three real meetings from the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/)
+(CC BY 4.0), checked against its word times, a microphone on the table gave a
+boundary for 143 of 412 edges: 92 within 100 ms of the word, 41 further inside
+the speech and 10 further outside. The same meetings on close microphones gave
+193: 149, 26 and 18. Those word times are themselves approximate.
 Each snap reports the local floor (`floorDbfs`) and how far the detected speech
 stood above it (`speechAboveFloorDb`). The clean-sound precision is claimed only on clean sound: at 60 dB of contrast or more. Below that the snap
 keeps the measured time, sets `noisy: true` and reports ±300 ms precision on sound alone. A word that agrees can widen that radius. On synthetic benches no level line separated right edges from wrong
 ones under noise, so the tool does not claim the finer precision there.
-Not fixed: under noise that moves (traffic, a drifting room tone) an edge can land up to about 175 ms
+Not fixed: under noise that moves (traffic, a drifting room tone) an edge can land up to about 210 ms
 outside the remark.
 
 The model time keeps its one-second precision. The signed shift gives the

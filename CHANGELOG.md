@@ -5,6 +5,34 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+A change for one fault: **low rumble hid quiet speech.** The quiet-line marks and the speech snap compare each moment with the local noise floor over the whole band. On a recording with steady rumble or mains hum under quiet speech, the rumble set that floor, so audible lines were marked `quiet` and most speech edges came back as `no-boundary`.
+
+### Changed
+
+- **When low sound sets the floor, level is measured after a 300 Hz high-pass.** The tool now meters both the whole band and the filtered sound. When at least half of the first measure's local floors stand 8 dB or more above the second's, `snap` and `--snap speech` take every edge from the second, and `floorDbfs` and `speechAboveFloorDb` describe the filtered sound.
+- **On such a recording a line is marked `quiet` only when neither measure hears sound in it,** so no line is marked that was not marked before.
+
+### Not changed
+
+- A recording whose floor is not set by low sound. Using the filter everywhere was tried and not taken: on synthetic room tone it moved edges as far as 745 ms outside the remark, and the full band keeps them.
+- Options, output fields, the 10 dB and 1.5 dB thresholds, the ffmpeg call and the stated precisions.
+
+### What was measured
+
+| | Through 0.6.19 | Now |
+|---|---|---|
+| Synthetic, rumble under quiet speech: edges within 40 ms (of 128) | 24 | 94 |
+| Synthetic, mains hum (of 128) | 98 | 128 |
+| Synthetic, traffic (of 128) | 71 | 92 |
+| Synthetic, clean, hiss and room tone (of 264) | 213 | 213 |
+| Three real meetings, table microphone: edges within 100 ms (of 412) | 46 | 92 |
+| The same, spoken remarks wrongly marked quiet (of 215) | 24 | 6 |
+| The same meetings, close microphones: edges within 100 ms (of 412) | 151 | 149 |
+
+- The meetings are from the AMI Meeting Corpus (CC BY 4.0), checked against its word times, which are themselves approximate. None of its audio or text is in this repository.
+- An edge found before can be lost on such a recording, when its sound is mostly low. The result is then `no-boundary`, or the nearest edge of another remark within the search window, as for any remark the measure misses.
+- Still open: rumble that raises fewer than half of the local floors is measured as before; a strong tone near the voice (150 Hz, say) can still hide quiet speech; from a table microphone about two edges in three have no boundary, and traffic can still place an edge up to about 210 ms outside the remark.
+
 ## [0.6.19] - 2026-12-10
 
 A release for one fault: **candidates dropped before grading were invisible, and the run still read complete.** Through 0.6.18, a first-pass moment whose start is at or after the end of what the engine was sent was dropped before grading. Only a count was kept (`candidates.outOfRange`), and the status ignored it. In use, a run on a one-minute film indexed 9 candidates, graded 1 and reported `complete`; the other 8 had been set aside with no time or reason kept.

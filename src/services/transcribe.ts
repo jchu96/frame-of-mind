@@ -246,7 +246,8 @@ async function transcribeRecording(options: TranscribeOptions, injected: Partial
       const envelope = await deps.decodeSpeechEnvelope(input, {...mediaOptions, slice:{startMs:Math.max(0,ms-200), endMs:ms+200}}).catch(() => undefined);
       if (!interrupted || !envelope) return "unknown";
       const {classify} = await import("../domain/snap.js");
-      return classify(envelope).start.some(b => b.ms <= ms-10 && b.oppositeMs >= ms+10) ? "clipped" : "unknown";
+      const { start, fullBandStart = [] } = classify(envelope);
+      return [...start, ...fullBandStart].some(b => b.ms <= ms-10 && b.oppositeMs >= ms+10) ? "clipped" : "unknown";
     }
     const provenance = {
       model, clock: "source" as const, recordingSha256: receipt.recordingSha256, createdAt: deps.now(),

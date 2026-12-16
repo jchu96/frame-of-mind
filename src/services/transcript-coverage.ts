@@ -38,7 +38,8 @@ export async function markQuietLines(
     if (!line.text.trim()) return line;
     const start = timestampToSeconds(line.start), end = timestampToSeconds(line.end);
     // A line whose end is not after its start is shown for one second.
-    return measuredSeconds(boundaries.start, start, end > start ? end : start + 1) === 0 ? { ...line, quiet: true as const } : line;
+    const heard = [boundaries.start, boundaries.fullBandStart ?? []].some(runs => measuredSeconds(runs, start, end > start ? end : start + 1) > 0);
+    return heard ? line : { ...line, quiet: true as const };
   });
   const quietLines = segments.filter(line => line.quiet).length;
   if (quietLines) await notify(`${quietLines} line(s) sit where no sound was measured.`);

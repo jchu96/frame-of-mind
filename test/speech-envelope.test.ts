@@ -101,13 +101,13 @@ describe("decoded speech on the file grid", { timeout: processTestTimeout }, () 
   });
 });
 
-test("two hours of silence use one float per complete window", () => {
+test("two hours of silence use two floats per complete window", () => {
   const meter = new SpeechMeter(0);
   const second = Buffer.alloc(8000 * 2);
   for (let i = 0; i < 7200; i++) meter.write(second);
   const envelope = meter.finish()!;
   expect(envelope.length).toBe(720000);
-  expect(envelope.blocks.reduce((sum, block) => sum + block.byteLength, 0)).toBe(2880000);
+  for (const blocks of [envelope.blocks, envelope.voiceBlocks!]) expect(blocks.reduce((sum, block) => sum + block.byteLength, 0)).toBe(2880000);
   expect(classify(envelope)).toEqual({ start: [], end: [], precisionMs: 200 });
 });
 

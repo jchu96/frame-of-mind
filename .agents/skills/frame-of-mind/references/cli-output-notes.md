@@ -46,9 +46,10 @@ contract version 1 unless it says otherwise. `CHANGELOG.md` holds the full text.
   start without listening.
 - **Quiet lines.** A line whose own span holds no measured sound carries
   `quiet: true`; `quietLines` counts them, and a note says `<n> line(s) sit
-  where no sound was measured.` The mark proves nothing either way: it catches
-  a line written into true silence, and a line invented over any room noise is
-  not marked. An unmarked line is not thereby real.
+  where no sound was measured.` The mark proves nothing either way: quiet speech far from
+  the microphone can be marked, it catches
+  a line written into true silence, and a line invented over changing room noise
+  may not be marked. An unmarked line is not thereby real.
 - **No recheck.** The tool does not ask the model again about quiet stretches.
   `--recheck` is gone (`USAGE`, exit 2) and new output has no `outcome`,
   `rechecks`, `belowCutoff` or `recovered`. In a transcript made with 0.6.4,

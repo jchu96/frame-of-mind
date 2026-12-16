@@ -64,10 +64,22 @@ const WINDOW_MS = 10;
 const BLOCK = 1000;
 const FIND_DB = 10;
 const EDGE_DB = 1.5;
+// Rumble and hum can hide quiet speech. When they raise at least half of the local floors by this much, edges are
+// found after a 300 Hz high-pass. Room tone and hiss differ by about 5 dB and keep the full band: the high-pass
+// moves their edges outward. One choice per measurement, so no run or reported level mixes the two.
+const LOW_SOUND_DB = 8;
+// One 2-pole Butterworth high-pass section at 300 Hz for 8 kHz samples; the meter runs two in series.
+const HIGH_PASS = (() => {
+  const w = 2 * Math.PI * 300 / 8000, alpha = Math.sin(w) / Math.SQRT2, cos = Math.cos(w), a0 = 1 + alpha;
+  return { b0: (1 + cos) / 2 / a0, b1: -(1 + cos) / a0, a1: -2 * cos / a0, a2: (1 - alpha) / a0 };
+})();
+const decibels = (squares: number) => Math.max(-96, 10 * Math.log10(squares / SAMPLES / 32768 ** 2));
 export interface Envelope {
   sourceSampleRateHz?: number;
   startMs: number;
   blocks: Float32Array[];
+  /** The same windows after a 300 Hz high-pass. */
+  voiceBlocks?: Float32Array[];
   length: number;
 }
 
@@ -78,12 +90,14 @@ export class SpeechMeter {
   private lowByte: number | undefined;
   private samples = 0;
   private squares = 0;
+  private voiceSquares = 0;
+  private readonly delay = [0, 0, 0, 0];
   bytes = 0;
 
   constructor(firstSample: number) {
     const firstWindow = Math.max(0, Math.ceil(firstSample / SAMPLES));
     this.skip = firstWindow * SAMPLES - firstSample;
-    this.envelope = { startMs: firstWindow * WINDOW_MS, blocks: [], length: 0 };
+    this.envelope = { startMs: firstWindow * WINDOW_MS, blocks: [], voiceBlocks: [], length: 0 };
   }
 
   write(chunk: Uint8Array) {
@@ -98,15 +112,30 @@ export class SpeechMeter {
   }
 
   private sample(unsigned: number) {
-    if (this.skip > 0) { this.skip--; return; }
     const sample = unsigned >= 32768 ? unsigned - 65536 : unsigned;
+    const { b0, b1, a1, a2 } = HIGH_PASS;
+    const { delay } = this;
+    let voice = sample;
+    for (let i = 0; i < 4; i += 2) {
+      const input = voice;
+      voice = b0 * input + delay[i]!;
+      delay[i] = b1 * input - a1 * voice + delay[i + 1]!;
+      delay[i + 1] = b0 * input - a2 * voice;
+    }
+    if (this.skip > 0) { this.skip--; return; }
     this.squares += sample * sample;
+    this.voiceSquares += voice * voice;
     if (++this.samples !== SAMPLES) return;
-    const { blocks, length } = this.envelope;
-    if (length % BLOCK === 0) blocks.push(new Float32Array(BLOCK));
-    blocks[blocks.length - 1]![length % BLOCK] = Math.max(-96, 10 * Math.log10(this.squares / SAMPLES / 32768 ** 2));
+    const { length } = this.envelope;
+    for (const [blocks, squares] of [[this.envelope.blocks, this.squares], [this.envelope.voiceBlocks!, this.voiceSquares]] as const) {
+      if (length % BLOCK === 0) blocks.push(new Float32Array(BLOCK));
+      blocks[blocks.length - 1]![length % BLOCK] = decibels(squares);
+    }
+    // The filter settles within the first window. A slice can open mid-wave, and that step is not sound.
+    const opening = this.envelope.voiceBlocks![0]!;
+    if (length === 1) opening[0] = Math.min(opening[0]!, opening[1]!);
     this.envelope.length++;
-    this.squares = this.samples = 0;
+    this.squares = this.voiceSquares = this.samples = 0;
   }
 
   finish(): Envelope | undefined {
@@ -119,12 +148,15 @@ export type Boundaries = {
   start: (Boundary & { coreStartMs: number; coreEndMs: number })[];
   end: Boundary[];
   precisionMs: 50 | 200;
+  /** Only when edges come from the high-pass: what the full band hears, so a quiet mark can require silence in both. */
+  fullBandStart?: Boundaries["start"];
 };
 
+const levelAt = (blocks: Float32Array[], i: number) => blocks[Math.floor(i / BLOCK)]![i % BLOCK]!;
+
 /** Sorted sliding neighborhood, [i - 1500, i + 1500), clipped at observed ends. */
-export function classify(envelope: Envelope): Boundaries {
-  const { startMs, length, blocks } = envelope;
-  const level = (i: number) => blocks[Math.floor(i / BLOCK)]![i % BLOCK]!;
+function localFloors(blocks: Float32Array[], length: number): Float32Array {
+  const level = (i: number) => levelAt(blocks, i);
   const sorted = new Float32Array(3000);
   let count = 0;
   function position(value: number) {
@@ -153,7 +185,23 @@ export function classify(envelope: Envelope): Boundaries {
     }
     floors[i] = sorted[Math.ceil(count * 0.2) - 1]!;
   }
+  return floors;
+}
 
+export function classify(envelope: Envelope): Boundaries {
+  const { length, blocks, voiceBlocks } = envelope;
+  const floors = localFloors(blocks, length);
+  const full = findRuns(envelope, blocks, floors);
+  if (!voiceBlocks) return full;
+  const voiceFloors = localFloors(voiceBlocks, length);
+  const masked = floors.reduce((count, floor, i) => count + Number(floor - voiceFloors[i]! >= LOW_SOUND_DB), 0);
+  if (!masked || masked * 2 < length) return full;
+  return { ...findRuns(envelope, voiceBlocks, voiceFloors), fullBandStart: full.start };
+}
+
+function findRuns(envelope: Envelope, blocks: Float32Array[], floors: Float32Array): Boundaries {
+  const { startMs, length } = envelope;
+  const level = (i: number) => levelAt(blocks, i);
   const above = (i: number, db: number) => level(i) > floors[i]! + db;
   const ms = (i: number) => startMs + i * WINDOW_MS;
   const boundaries: Boundaries = { start: [], end: [], precisionMs: (envelope.sourceSampleRateHz ?? 0) >= 32000 ? 50 : 200 };
