@@ -5,7 +5,9 @@ Semantic Versioning.
 
 ## [Unreleased]
 
-A change for one fault: **low rumble hid quiet speech.** The quiet-line marks and the speech snap compare each moment with the local noise floor over the whole band. On a recording with steady rumble or mains hum under quiet speech, the rumble set that floor, so audible lines were marked `quiet` and most speech edges came back as `no-boundary`.
+## [0.6.20] - 2026-12-16
+
+A release for one fault: **low rumble hid quiet speech.** Through 0.6.19, the quiet-line marks and the speech snap compare each moment with the local noise floor over the whole band. On a recording with steady rumble or mains hum under quiet speech, the rumble set that floor, so audible lines were marked `quiet` and most speech edges came back as `no-boundary`.
 
 ### Changed
 
@@ -32,6 +34,7 @@ A change for one fault: **low rumble hid quiet speech.** The quiet-line marks an
 - The meetings are from the AMI Meeting Corpus (CC BY 4.0), checked against its word times, which are themselves approximate. None of its audio or text is in this repository.
 - An edge found before can be lost on such a recording, when its sound is mostly low. The result is then `no-boundary`, or the nearest edge of another remark within the search window, as for any remark the measure misses.
 - Still open: rumble that raises fewer than half of the local floors is measured as before; a strong tone near the voice (150 Hz, say) can still hide quiet speech; from a table microphone about two edges in three have no boundary, and traffic can still place an edge up to about 210 ms outside the remark.
+- Not run for this release: a full `analyze` or `transcribe` against the provider. These figures come from the measuring code run on local audio.
 
 ## [0.6.19] - 2026-12-10
 
