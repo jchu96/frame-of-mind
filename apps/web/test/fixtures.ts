@@ -1,6 +1,7 @@
 import type {
   RunImport,
   RunImportV3,
+  VersionedRunImport,
 } from "../../../src/domain/schemas";
 import { analysisDigest } from "../../../src/domain/integrity";
 
@@ -131,4 +132,24 @@ export async function videoRunFixture(): Promise<RunImportV3> {
       artifacts: ["analysis.json", "manifest.json"],
     },
   };
+}
+
+// The current analyze output: analysis 4 with manifest 2, and analysis 5 with
+// manifest 3. Items are empty so the fixture needs no exact media clock.
+export async function currentRunFixture(): Promise<VersionedRunImport> {
+  const legacy = runFixture();
+  const analysis = { ...legacy.analysis, schemaVersion: 4 as const, items: [] };
+  return {
+    analysis,
+    manifest: { ...legacy.manifest, analysisSha256: await analysisDigest(analysis) },
+  } as VersionedRunImport;
+}
+
+export async function currentVideoRunFixture(): Promise<VersionedRunImport> {
+  const legacy = await videoRunFixture();
+  const analysis = { ...legacy.analysis, schemaVersion: 5 as const, items: [] };
+  return {
+    analysis,
+    manifest: { ...legacy.manifest, analysisSha256: await analysisDigest(analysis) },
+  } as VersionedRunImport;
 }

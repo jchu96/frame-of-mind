@@ -31,7 +31,7 @@ import type {
   LocalInitialMediaGuard,
   LocalMediaReuseGuard,
 } from "../server-local/studio-jobs/media-reuse-guard";
-import { runFixture, videoRunFixture } from "./fixtures";
+import { currentRunFixture, currentVideoRunFixture, runFixture, videoRunFixture } from "./fixtures";
 
 const recipe: AnalysisRecipe = {
   id: "issue-review",
@@ -233,6 +233,80 @@ describe("OrchestratedAnalysisJobExecutor", () => {
     });
     expect(captured).not.toHaveProperty("meetingId");
     expect(captured).not.toHaveProperty("contextProvider");
+  });
+
+  // Regression: since 0.6.8 the orchestrator writes analysis 4 and 5, and the
+  // executor accepted only 2 and 3, so every real Studio run ended indeterminate.
+  test("accepts the current meeting receipt (analysis 4)", async () => {
+    const job = await claimedJob();
+    const published = await currentRunFixture();
+    const executor = new OrchestratedAnalysisJobExecutor({
+      orchestrator: {
+        async analyze() {
+          return { directory: "/private/not-persisted", ...published };
+        },
+      } as unknown as AnalysisOrchestrator,
+      initialMediaGuard: noOpInitialMediaGuard(),
+      resolveAnalyzeOptions: async () => resolvedOptions(),
+    });
+
+    await expect(executor.execute(job, {
+      signal: new AbortController().signal,
+      progress: collect([]),
+    })).resolves.toEqual({ runId: published.analysis.runId });
+  });
+
+  test("accepts the current video-only receipt (analysis 5)", async () => {
+    const job = await claimedVideoOnlyJob();
+    const published = await currentVideoRunFixture();
+    const executor = new OrchestratedAnalysisJobExecutor({
+      orchestrator: {
+        async analyze() {
+          return { directory: "/private/not-persisted", ...published };
+        },
+      } as unknown as AnalysisOrchestrator,
+      initialMediaGuard: noOpInitialMediaGuard(),
+      async resolveAnalyzeOptions() {
+        return {
+          contextMode: "none",
+          recipe,
+          customRecipe: false,
+          recipeSha256: job.input.recipe.sha256,
+          recipeRevision: job.input.recipe.revision,
+          apiKey: "test-key",
+          model: job.input.model,
+          video: "/private/media.mp4",
+          outputRoot: "/private/runs",
+          maxIncidents: 10,
+          screenshots: true,
+          keepUpload: false,
+        };
+      },
+    });
+
+    await expect(executor.execute(job, {
+      signal: new AbortController().signal,
+      progress: collect([]),
+    })).resolves.toEqual({ runId: published.analysis.runId });
+  });
+
+  test("rejects a current video-only receipt for immutable meeting context", async () => {
+    const job = await claimedJob();
+    const published = await currentVideoRunFixture();
+    const executor = new OrchestratedAnalysisJobExecutor({
+      orchestrator: {
+        async analyze() {
+          return { directory: "/private/not-persisted", ...published };
+        },
+      } as unknown as AnalysisOrchestrator,
+      initialMediaGuard: noOpInitialMediaGuard(),
+      resolveAnalyzeOptions: async () => resolvedOptions(),
+    });
+
+    await expect(executor.execute(job, {
+      signal: new AbortController().signal,
+      progress: collect([]),
+    })).rejects.toBeInstanceOf(AnalysisExecutionIndeterminateError);
   });
 
   test("rejects a v3 receipt for immutable meeting context", async () => {
