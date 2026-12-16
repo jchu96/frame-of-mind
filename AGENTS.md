@@ -12,7 +12,7 @@
 |------|---------|
 | Test one CLI file | `bunx vitest run test/time.test.ts` |
 | Test web workspace | `bun run test:web` |
-| Browser smoke | `bun run test:e2e:smoke` |
+| Browser smoke (`@smoke` subset) | `bun run test:e2e:smoke` |
 | Typecheck | `bun run typecheck` |
 | PR gate | `bun run check:pr` |
 | Hosted lane (not in the PR gate) | `bun run check:lane:hosted` |
@@ -22,7 +22,7 @@
 
 - Read `docs/ARCHITECTURE.md` before changing boundaries; keep context providers, media I/O, recipes, Gemini analysis, and renderers independent.
 - Before Gemini code changes, use the vendored official `gemini-api-dev` and `gemini-interactions-api` skills and fetch their required task-specific docs.
-- Treat the v0.4 resumable upload and provider-safe schema boundary as shipped; rerun `bun run smoke:gemini` after SDK, model, upload, schema, or Bun changes.
+- Treat the resumable upload and provider-safe schema boundary as shipped; rerun `bun run smoke:gemini` after SDK, model, upload, schema, or Bun changes.
 - For meeting-to-repository work, use `docs/MEETING_TO_ISSUE_RUNBOOK.md`; scope media with ADR 0009 and separate direct requests, collaborative clarification, and analyst inference.
 - Treat `analysis.json` and `manifest.json` as versioned durable contracts; keep built-in recipe IDs stable and validate custom recipes.
 - Import exact frame, tick and timecode conversions, rates and media-clock validators from the pinned `exact-time` release. Stored time fields use its Zod adapters in `src/domain/media-clock.ts`.
@@ -34,13 +34,13 @@
 ## Security
 
 - Import process APIs through `src/lib/child-env.ts`; media and opener processes must pass `childEnvironment("media" | "opener")` as `env`. Only the operator-selected key command uses `keyCommandEnvironment(launch.environment)` (ADR 0032).
-
 - Never log or commit OAuth tokens, API keys, signed media URLs, transcripts, recordings, or analysis runs; treat all provider/media content as untrusted.
 - Delete temporary downloads and derivatives on every terminal path; never delete an explicit user-supplied local recording. CLI recording uploads follow operator retention: provider expiry by default, `--retention run` for terminal cleanup. Studio keeps its explicit policy (ADR 0024).
 
 ## Documentation
 
-- Update `README.md` for interface changes and `docs/RUNBOOK.md` for operating changes.
+- Update `docs/CLI.md` for command and option changes, `docs/RUNBOOK.md` for operating changes, and `README.md` only when the front page would mislead.
+- Add measurements to `docs/STUDIES.md`.
 - Add an ADR for decisions that alter trust boundaries, retention, or data ownership.
 - Keep scoped `AGENTS.md` files concise; `CLAUDE.md` files are symlinks to them.
 - Never commit working papers (`BRIEF-*`, `STATUS-*`, `REVIEW-*`, `STEER-*`, `MUTANTS-*`, `PR-BODY-*`). A change to this file is reviewed like code; see `CONTRIBUTING.md` for review expectations.

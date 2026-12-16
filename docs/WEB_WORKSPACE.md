@@ -145,6 +145,97 @@ creation while excluding every local secret, staging, executor, and
 media-serving implementation. See the [Conductor specification](../conductor/tracks/local-studio_20260726/spec.md)
 and [ADR log](adr/README.md).
 
+### What each Studio page does
+
+- **Home** — durable job queue, five recent runs, sanitized provider health,
+  one primary New analysis action, and shared Intent/Context/Recording
+  readiness that routes to the first incomplete required section.
+- **Connections** — credential presence/source/lifetime only; keys pasted
+  into Studio live in process memory, are never stored in SQLite, and are
+  never returned to the browser. A fourth Telemetry card shows whether
+  opt-in, codes-only Sentry error reporting is on or off and links to its
+  privacy and disable steps.
+- **Recording** — one MP4/MOV/M4V/WebM through an accessible picker/drop
+  zone. Selection alone uploads nothing; after explicit retention consent,
+  Studio streams parts to private local storage with pause, retry, verified
+  resume, and a server-owned expiry on every staged copy.
+- **Intent** — canonical built-in recipe cards, optional bounded focus, strict
+  instruction-only custom-recipe JSON, and the current default Gemini model
+  under advanced controls. The refresh-safe draft stores only recipe, focus,
+  and model; built-ins pin their catalog revision. Custom recipes can be saved
+  as drafts but cannot run until the staging contract ships.
+- **Context** — exactly one source (Bluedot MCP, Granola MCP, Granola API,
+  or a local file up to 8 MiB in five text formats), stored as an opaque
+  content-bound receipt that expires after one hour, never a filename or body;
+  recording-only analysis is a separate explicit choice. Context drafts no
+  longer own or store a media receipt.
+- **Jobs** — a local-only SQLite job/event repository and single-concurrency
+  Bun worker share the CLI's typed orchestrator; immutable model and recipe
+  receipts bind each job, and staged paths never enter SQLite or an HTTP
+  response.
+- **Run** — an authenticated final receipt revalidates the live sealed media,
+  explicit video-only or committed enriched context, pinned built-in recipe,
+  model, focus, and exact server-owned retention lifetime. **Start analysis**
+  creates or safely replays one durable local job and then clears the four
+  browser resume hints. When Context is absent or still uncommitted, Run can
+  commit the same explicit recording-only choice used by the Context page and
+  re-evaluate readiness in place. If the retry key is already bound to different input,
+  Run links back Home or offers an explicit fresh receipt that replaces only
+  the Run key and preserves the prepared Intent, Context, and Recording.
+- **Activity** — every bounded local job grouped as Active, Finished, or Needs
+  attention, with elapsed time, relative last activity, and honest progress:
+  real counts render as counted values, while stages without counts say In
+  progress and show their place in the seven-stage flow. Detail adds the current
+  stage start and a complete paged job timeline. All timing and progress values
+  include full text for assistive technology. List polling stays live while
+  Activity is visible, including for empty or all-terminal lists; detail polling
+  stops at a terminal job, freezing elapsed time at that transition. Both pause
+  in hidden tabs, back off after errors, and preserve the last good result.
+  Detail offers only state-permitted actions: cancel,
+  retained-recording retry, exact-provider reconnect, completed-results
+  re-import, or failed-cleanup retry; each confirms inline and list rows expose
+  cancel only. Failure banners show only their sanitized operator message;
+  successful jobs link to the completed run. A Technical details disclosure
+  and copyable v1 support receipt share one privacy-safe closed allowlist.
+- **Review** — successful runs open a responsive findings/video/detail
+  workspace with keyboard-operable accepted/rejected filters and candidate
+  markers. Selecting a finding seeks its canonical evidence timestamp; J/K and
+  arrow-key shortcuts move between findings, and meeting-backed excerpts show
+  the signed transcript alignment separately from video time. When a
+  server-owned retained recording is still live, the browser plays it through
+  a session-protected opaque-run-ID route with bounded single-range responses;
+  paths never enter the URL or response. Ephemeral, expired, or cleaned media
+  can be reattached from the operator's original file only after the server
+  streams its SHA-256 and matches the run manifest. A mismatch returns a
+  sanitized code and deletes the private staged copy. Copy Markdown and
+  download-bundle actions are built from explicit analysis/manifest
+  allowlists, include no media, and never publish to GitHub, Asana, or another
+  external service. Analysis and transcript-derived text is rendered
+  literally, never as HTML.
+- **Maintenance** — one local-only planner runs at startup and on a configurable
+  interval, removes expired or abandoned Studio staging, and marks inactive
+  jobs interrupted only after the stale horizon passes without a worker
+  heartbeat. Live retained receipts and operator-owned source recordings are
+  never deleted. Home shows the last changed run, and the authenticated
+  diagnostics route returns only sanitized IDs, reason codes, and counts.
+
+The CLI remains available for direct analysis, while Local Studio now exposes
+the same shared executor through the deliberate Run receipt. Custom recipe
+drafts remain blocked until their private staging contract ships.
+
+### Configuration files you own
+
+Local Studio and the synthetic `bun run hosted:local` topology need no
+Cloudflare account. These are the only operator-owned, gitignored configuration
+files; start from the adjacent committed example when one is needed:
+
+| Operator-owned file | Committed example |
+|---|---|
+| `.env` | `.env.example` |
+| `apps/web/wrangler.jsonc` | `apps/web/wrangler.jsonc.example` |
+| `apps/workflows/wrangler.jsonc` | `apps/workflows/wrangler.jsonc.example` |
+| `.dev.vars` | `.dev.vars.example` |
+
 ## Deployment modes
 
 | Mode | Runtime | Database | Authentication | Intended use |
@@ -280,6 +371,24 @@ network call is allowed. See [Testing Strategy](TESTING.md) for project
 isolation, current journeys, CI behavior, and the recording-resume contract.
 
 ## Import a run
+
+### Which versions import
+
+The CLI and local Studio write analysis version 4 for meeting context and version 5 for video-only runs, with outcome version 2 in both cases.
+Hosted Studio writes analysis versions 2 and 3 and accepts those versions for import. Open a version 4 or 5 bundle in local Studio.
+
+Only the two JSON contracts are stored — never recordings, screenshots, full
+transcripts, provider payloads, or credentials. Meeting-backed v2 bundles are
+cryptographically paired (`manifest.json` carries the SHA-256 of the exact
+canonical analysis JSON); v3 records explicit video-only runs with
+`context.mode: "none"` and no fabricated meeting provenance. Imports reject
+mismatched IDs, modified analyses, malformed timestamps, and contradictory
+provenance. `analysis-outcome.json` separates indexed, selected,
+limit-omitted, validated, accepted, rejected, and failed candidates; a
+whole-run failure after upload publishes only a sanitized
+`failure-manifest.json`. Version 1 bundles are unsupported — rerun the
+analysis to migrate. For a failed grading call, the outcome can also report the
+provider classification and request count. [Failed grading rows](ENGINE_CONTRACT.md#reading-a-failed-grading-row)
 
 ### Browser
 

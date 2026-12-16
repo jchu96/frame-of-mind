@@ -13,8 +13,8 @@
    where it came from and how good it is; what the tool could not measure it
    says so, and never presents an engine's word as a measurement.
 
-This is where the tool is going. Today it runs with Gemini alone; a run uses
-the engines whose keys are set up.
+This is where the tool is going. Today a run uses Gemini alone unless you choose
+Twelve Labs as well; see [which engines run](CLI.md#which-engines-run).
 
 The local Studio trust boundaries and abuse cases are maintained in the
 [Local Studio threat model](THREAT_MODEL.md).
@@ -178,8 +178,10 @@ The normal path is `--video`. A signed Bluedot URL is a fallback with:
 - media content-type validation;
 - partial-file cleanup.
 
-Audio-only files are currently rejected. The shipped recipes use visible screen
-state as a first-class signal.
+The CLI also accepts sound-only recordings (WAV, MP3, M4A, AAC, FLAC, OGG, AIFF)
+and measures them on the audio's own sample clock; no stills are taken. Studio
+accepts video only. The shipped recipes use visible screen state as a
+first-class signal.
 
 ### 4.3 Semantic scope and transcript alignment
 
@@ -198,9 +200,9 @@ timestamp `00:00:00`.
 When an operator asks about a topic or speaker, the transcript is used before
 upload to identify one or more semantic windows. The boundary includes the
 complete relevant conversational turn: a named speaker is a search signal, not
-permission to discard collaborators' clarifications. Private local derivatives
-are then supplied as `--video`; the current CLI does not cut them
-automatically.
+permission to discard collaborators' clarifications. Pass the window to
+`analyze` with `--from` and `--to`: the CLI cuts that range locally and windows
+timestamped transcript lines to it.
 
 This preserves the more important invariant: process the least media needed
 without removing context that materially changes the answer. Untimestamped
@@ -472,7 +474,9 @@ sequenceDiagram
             FF-->>CLI: PNG
         end
     end
-    CLI->>Files: delete remote file
+    opt --retention run
+        CLI->>Files: delete remote file
+    end
     CLI->>Disk: write analysis, outcome, manifest, renderings
     CLI->>Disk: atomic rename
     CLI-->>User: run path and accepted count
@@ -1255,9 +1259,11 @@ another deployment. See
 [ADR 0008](adr/0008-local-secret-resolution.md), and the
 [Conductor track](../conductor/tracks/local-studio_20260726/).
 
-### Future MCP surface
+### MCP surface
 
-The future MCP server reuses a read-only query core above `RunStore`:
+A local read-only stdio server over one reviewed snapshot is shipped
+(`frameofmind mcp`, [contract](MCP_TOOLS.md)); a hosted server is future work.
+Both reuse a read-only query core above `RunStore`:
 
 ```mermaid
 flowchart TB

@@ -184,7 +184,7 @@ after the D1 cap reservation commits. D1 stores that URL as principal/media-
 bound AES-GCM ciphertext.
 
 Deploy order is deliberate: apply migrations through
-`0011_admin_access.sql`,
+`0013_better_auth_provider_identity.sql`,
 deploy the sibling Workflows Worker, verify its bindings, then deploy the Nuxt
 caller with the service binding. Keep hosted routes disabled for a new
 deployment until the reviewed release checks in this runbook pass.
@@ -210,7 +210,7 @@ bun run rehearse:hosted-release
 ```
 
 It builds the previous review-only and current hosted artifacts, applies D1
-migrations `0001` through `0010` to an isolated local clone and replays them as
+migrations `0001` through `0013` to an isolated local clone and replays them as
 an idempotent no-op, validates both Worker binding graphs, scans the boundary,
 runs the local byte-stability import regression, and dry-runs both the current
 and previous artifacts. Success ends with `HOSTED_RELEASE_REHEARSAL PASSED`.
@@ -224,6 +224,113 @@ request-body ceiling does not bound recordings. Record and review the
 application `NUXT_HOSTED_MEDIA_MAX_BYTES` value instead. Stop if it exceeds
 the current provider Files API limit or the product policy approved for the
 tenant.
+
+## How the hosted Studio behaves
+
+Hosted mode builds for Cloudflare Workers with D1 and fails closed behind an
+explicit authentication mode: Cloudflare Access, Better Auth, or both:
+
+```bash
+bun run build:web:cloudflare
+```
+
+That command emits the deterministic `hosted-entry.mjs` production wrapper and
+runs the AD-11 artifact boundary gate. The committed Wrangler examples keep
+hosted routes disabled at runtime. Before any operator deployment, run the
+under-60-second local release rehearsal:
+
+```bash
+bun run rehearse:hosted-release
+```
+
+It exercises local D1 migration replay, both Worker dry-runs, boundary
+fixtures, byte-stable local import, and the previous-artifact rollback drill;
+success prints `HOSTED_RELEASE_REHEARSAL PASSED`.
+
+The committed generic example remains a `cloudflare-access` compatibility
+starting point; the operator-owned reference configuration uses `better-auth`.
+Better Auth provides live approved-account magic links, optional GitHub OAuth,
+and D1-backed self-serve access requests without changing the downstream
+principal-scoped contracts. Access-only and stacked modes remain compatibility
+adapters. Run the hosted auth-mode and required access checks locally.
+
+```bash
+bun run check:hosted-auth
+bun run check:auth-contract
+```
+
+Better Auth authenticates first, then the same global middleware binds
+`ba:<userId>` only when D1 membership is `approved`; email is display and
+membership data only. Anyone may continue with GitHub. An unapproved account
+is confined to `/request-access`, before run, composer, media, Gemini,
+Workflow, spend, or R2 code can run. The idempotent request sends at most one
+configured maintainer notification. Routine approval is available at
+`/admin/access` only to approved sessions named by the deploy-time
+`NUXT_MAINTAINER_EMAILS` allowlist; an empty allowlist keeps the surface dark,
+and changing who is a maintainer still requires configuration plus deployment.
+The CLI remains the recovery and operator path. A global pending-row ceiling
+defaults to 200 and is configurable with
+`NUXT_ACCESS_REQUEST_PENDING_CAP`; a full queue returns a stable 429 without
+creating another row. Magic links are available only to approved accounts. Delivery prefers the
+public Worker's `EMAIL` binding with an explicit onboarded sender, retains the
+HTTP mailer as a no-binding fallback, and exposes only `MAILER_UNAVAILABLE` on
+delivery failure. Production also limits the route to three requests per 15
+minutes and atomically reserves a 60-second cooldown on each approved email;
+API requests remain JSON 403s.
+See the [spike receipt](spikes/hosted-auth-modes-spike-2026-08-23.md)
+and [accepted ADRs 0019–0021](adr/0021-admin-approval-surface.md).
+
+The live reference hosted path uses an internal sibling Workflows Worker,
+reached from the public Nuxt Worker through a service binding. An authenticated
+user enters through one **New analysis**
+navigation item, follows the What to find → Recording → Review & start flow,
+reviews the goal, recording-only sources, and recording in one summary, starts
+analysis, follows plain-language activity, and opens the published output or
+its timestamped evidence workspace. Results, Activity, Import, account, and
+sign-out controls share one hosted navigation. The Recording step sends the
+file directly from the browser to Gemini, shows the configured size limit and
+retention duration in plain language, supports pause and recovery, and
+collapses a completed upload into one recording summary with a Replace action.
+Activity and Results identify
+video-only analyses with the recording duration and size, while start failures
+pair a specific next action with a support code. The hosted copy contract
+and internal-to-plain-language glossary live in
+[UX_COPY.md](UX_COPY.md).
+
+Hosted jobs, media receipts, activity, and published runs are bound to the
+validated middleware principal. IDs owned by another principal resolve as not
+found, and no sharing or ownership-transfer route exists. Publication first
+validates the exact `analysis.json`/`manifest.json` pair, then projects it into
+D1 in one atomic batch. These routes remain absent from a build that omits
+hosted support and return not found when the hosted runtime flag is off. The
+reference instance builds and enables them. Verify the two-Worker, two-principal, and
+focused browser contract with `bun run test:e2e:hosted`; the earlier
+topology proof remains in the
+[spike receipt](spikes/hosted-workflows-spike-2026-08-22.md).
+
+Direct hosted uploads are recoverable beyond one tab's session storage. The
+Recording step lists only the authenticated principal's unexpired open
+sessions, then offers Resume (with a provider offset query) or Discard. A page
+exit sends a best-effort keepalive cancellation. Gemini exposes no File name or
+documented revoke before finalize, so pre-final cancel/expiry abandons D1 and
+relies on the bounded provider TTL; finalized exact-name Files are deleted.
+
+The same hosted path reserves a versioned conservative token estimate before
+each initial or linked attempt and reconciles it from Gemini usage receipts on
+terminal cleanup. The v2 plan initially reserves the maximum schema-repair
+generation for each video-bearing step, then atomically extends by one
+generation budget immediately before an actual transport retry. Actual usage
+above the reservation fails closed as indeterminate and can never increase
+committed spend beyond the reserved ceiling. Zero-claim cancellations and
+failures release their reservations; a hosted-only, principal-scoped janitor
+idempotently settles terminal or expired reservations. Per-principal caps,
+video rate, prompt/output headroom, and maximum interrogation calls are
+operator configuration, not browser input.
+Hosted telemetry uses a strict ADR-0017 codes-only port and remains off on the
+reference instance. Enabling a sibling-Worker `SENTRY_DSN` is a separate
+reviewed boundary expansion. The public Worker holds Better Auth secret custody
+and the `GEMINI_API_KEY` needed for direct-upload sessions; neither is exposed
+to browser code.
 
 ## Security model
 
@@ -354,7 +461,7 @@ Better Auth is the reference topology; Access-only and stacked modes remain
 compatibility adapters. Better Auth requires:
 
 - migrations `0006_better_auth.sql`, `0009_magic_link_cooldown.sql`,
-  `0010_access_requests.sql`, and `0011_admin_access.sql` on the
+  `0010_access_requests.sql`, and `0013_better_auth_provider_identity.sql` on the
   public Worker's D1 database;
 - `NUXT_BETTER_AUTH_URL` set to the exact HTTPS custom origin;
 - a magic-link sender and optional fallback HTTPS mailer origin as Worker
@@ -504,6 +611,12 @@ Deploy the sibling first, then the public Worker. Each command reruns the gates:
 gate-lock bun run deploy:hosted workflows
 gate-lock bun run deploy:hosted web
 ```
+
+> [!NOTE]
+> `gate-lock` is a wrapper on the maintainers' shared machines that stops two
+> heavy gates running at once. It is not in this repository; elsewhere, run the
+> command without it.
+
 
 Only `web` and `workflows` are accepted, each with its fixed repository config.
 Flags, paths, extra arguments and `CLOUDFLARE_ENV` are refused before the gates.
@@ -696,7 +809,7 @@ Check:
 
 - exact `NUXT_BETTER_AUTH_URL`, including `https://`;
 - `NUXT_BETTER_AUTH_SECRET` is installed on the public Worker;
-- migrations through `0009_magic_link_cooldown.sql` are applied;
+- migrations through `0013_better_auth_provider_identity.sql` are applied;
 - the email invite is claimed by the expected Better Auth user;
 - the session cookie is current and valid.
 
@@ -708,7 +821,7 @@ storage.
 
 ### Tables do not exist
 
-Apply all pending migrations through `0011_admin_access.sql` to the
+Apply all pending migrations through `0013_better_auth_provider_identity.sql` to the
 same database ID bound to both Workers.
 Check `wrangler d1 migrations list ... --remote`.
 
@@ -878,7 +991,7 @@ Put the resulting values in an uncommitted file, for example
 `<PRIVATE_SECRETS_DIR>/github-oauth.env`, as `GITHUB_CLIENT_ID=…` and
 `GITHUB_CLIENT_SECRET=…`.
 
-Before deployment, apply migrations through `0011_admin_access.sql`, install the
+Before deployment, apply migrations through `0013_better_auth_provider_identity.sql`, install the
 `NUXT_BETTER_AUTH_SECRET` Worker secret, and optionally pre-approve accounts with
 `bun scripts/studio-users.ts --mode better-auth add "<email-address>"`.
 

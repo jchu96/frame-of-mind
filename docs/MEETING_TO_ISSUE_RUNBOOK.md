@@ -256,8 +256,12 @@ frameofmind analyze "<meeting-id>" \
   --recipe requirements \
   --focus "Identify the requested reporting outcome, collaborative clarifications, metric definitions, and unresolved decisions. Separate direct requests from BI inference." \
   --transcript-offset "00:12:40" \
-  --max-moments 3
+  --max-moments 3 \
+  --retention run
 ```
+
+`--retention run` deletes the upload when the run ends. Without it Gemini keeps
+the recording until Google expires it, normally after 48 hours.
 
 Analyze separate windows independently when their offsets differ. Reconcile the
 accepted records during synthesis; do not concatenate arbitrary clips and then
@@ -286,7 +290,7 @@ Verify:
 - accepted and rejected records;
 - exact wording versus paraphrase;
 - visible state versus transcript-only claims;
-- remote Gemini deletion status;
+- remote Gemini deletion status (deleted only with `--retention run`);
 - whether a screenshot contains unrelated private information.
 
 ### Speaker attribution ladder
@@ -518,7 +522,8 @@ Check:
 
 ## 13. Cleanup and retention
 
-Confirm the manifest accurately reports remote Gemini cleanup. Then:
+Confirm the manifest reports remote Gemini cleanup. With the default retention
+the upload is kept until the provider expires it; the manifest says so. Then:
 
 - delete temporary derivative clips;
 - delete temporary issue drafts that contain private context;

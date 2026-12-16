@@ -32,7 +32,7 @@ Context and video are sensitive inputs. The operator controls authorization,
 retention, review, and publishing. Frame of Mind produces drafts with
 provenance; it does not make product, personnel, or engineering decisions.
 
-Current release status: the v0.5.0 production adapter bypasses the failing SDK
+Current release status: since v0.5.0 the production adapter bypasses the failing SDK
 upload wrapper with Google's documented resumable protocol and derives a
 provider-safe response schema from the authoritative local Zod contract. Run
 the synthetic canary in section 1.5 before the first sensitive analysis and
@@ -291,7 +291,7 @@ A failed reader returns `KEY_REFUSED` with `error.details.reason` set to `key-co
 (a key the provider refused is `KEY_REFUSED` with no `reason`). Run `frameofmind doctor` for the settings
 path and permission repair. It never executes the command. The account must own the 0600
 regular settings file and its 0700 directory. A linked settings file is refused.
-The [README](../README.md) has the setup commands. Native Windows uses the environment
+[Credentials](CREDENTIALS.md#set-up-a-key-command) has the setup commands. Native Windows uses the environment
 or folder key. WSL supports the reader.
 An empty or invalid assignment stops selection. Run `frameofmind doctor` to identify
 the selected source. Job start uses only the key in the launch environment.
@@ -478,7 +478,8 @@ Choose:
 - follow-ups → `action-items`;
 - implementation planning → `repo-plan`;
 - communication, teaching, facilitation, or self-review →
-  `communication-coaching`.
+  `communication-coaching`;
+- what an explainer video teaches → `teaching-points`.
 
 Read [RECIPES.md](RECIPES.md) when uncertain.
 
@@ -700,7 +701,7 @@ needed. Never infer a rate from a model timestamp. Time of day is not a cut
 point; align a time-of-day transcript through its separate transcript offset.
 Existing bundles remain valid; update sidecar consumers for schema 2 before
 reading new outputs, without relabeling old schema-1 files.
-See README **Clocks** for the exact rate forms and `from-media` restrictions.
+See [Clocks](CLOCKS.md#clocks) for the exact rate forms and `from-media` restrictions.
 
 Run `frameofmind calibrate [--model <id>] [--json]` to refresh the synthetic
 flash measurement. Text mode also reports token cost. Analyze normally calibrates on first
@@ -1104,7 +1105,7 @@ The largest outward error there was 84 ms. On a second synthetic bench with nois
 When low sound (rumble, mains hum) raises at least half of the local floors by
 8 dB or more, edges and their levels come after a 300 Hz high-pass;
 `floorDbfs` and `speechAboveFloorDb` then describe the filtered sound. Other recordings are measured as
-before. Real rooms: see the AMI figures in the README. From a table microphone
+before. Real rooms: see the AMI figures in [Clocks and snapping](CLOCKS.md#snapping-to-speech). From a table microphone
 about two edges in three have no boundary.
 
 Read `floorDbfs` at the first or last speech window and `speechAboveFloorDb`
@@ -1969,6 +1970,12 @@ gate-lock bun run deploy:hosted workflows
 gate-lock bun run deploy:hosted web
 ```
 
+> [!NOTE]
+> `gate-lock` is a wrapper on the maintainers' shared machines that stops two
+> heavy gates running at once. It is not in this repository; elsewhere, run the
+> command without it.
+
+
 Only these named targets are accepted; unset `CLOUDFLARE_ENV` in the process
 and root dotenv files. Each deploy invocation runs fast/local and the whole hosted lane itself; only
 successful checks with unchanged HEAD and source inputs continue to Wrangler.
@@ -1979,8 +1986,9 @@ files: hand-written or old receipts and prior nightly/preflight success cannot
 substitute for checks in this invocation.
 
 The pinned MCP SDK currently brings transitive Hono advisories that affect its
-static-server path. Frame of Mind does not use that path. CI fails high/critical
-production advisories, while moderate findings are reviewed and documented.
+static-server path. Frame of Mind does not use that path. Pull-request CI fails a
+high or critical advisory in packages shipped in the CLI file; the full production
+audit runs nightly. Moderate findings are reviewed and documented.
 Do not apply forced audit fixes without reviewing breaking changes.
 
 ## 9. Maintainer validation
@@ -2104,8 +2112,8 @@ For Cloudflare Workers, D1 migrations, a custom hostname, Access policies,
 JWT audience verification, deployment, and rollback, use
 [CLOUDFLARE_DEPLOYMENT.md](CLOUDFLARE_DEPLOYMENT.md).
 
-The MCP surface is intentionally deferred. Its local stdio and hosted
-Streamable HTTP design is in [MCP_ROADMAP.md](MCP_ROADMAP.md).
+A local agent can read reviewed runs over MCP; see [the next section](#local-mcp-snapshot).
+A hosted MCP server is future work: [MCP_ROADMAP.md](MCP_ROADMAP.md).
 
 Removing the clone does not revoke provider OAuth or Gemini keys.
 
@@ -2227,9 +2235,8 @@ workflows are enabled; unset or unknown values fail closed. The reference
 instance uses `better-auth`; its former Access application is deleted. Access
 and stacked modes remain compatibility options for other deployments.
 
-For Better Auth modes, apply D1 migrations `0006_better_auth.sql`,
-`0009_magic_link_cooldown.sql`, `0010_access_requests.sql`, and
-`0011_admin_access.sql`, set
+For Better Auth modes, apply every D1 migration through
+`0013_better_auth_provider_identity.sql`, set
 `NUXT_BETTER_AUTH_URL` to the exact HTTPS application origin, and store
 `NUXT_BETTER_AUTH_SECRET` as a public-Worker secret. Add
 `NUXT_BETTER_AUTH_GITHUB_CLIENT_SECRET` only when GitHub login is enabled. To

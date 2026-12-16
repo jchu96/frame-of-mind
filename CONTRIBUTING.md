@@ -82,6 +82,17 @@ runtime package, or an authentication library, needs one local run of
 request. See [Testing](docs/TESTING.md#ci) for the required contexts and the
 web, browser, hosted-contract, and change-class-specific commands.
 
+> [!NOTE]
+> `gate-lock` is a wrapper on the maintainers' shared machines that stops two
+> heavy gates running at once. It is not in this repository; elsewhere, run the
+> command without it.
+
+
+Do not upgrade `@google/genai` or `@modelcontextprotocol/sdk` without checking
+the official authentication, Files upload, structured output, video metadata,
+OAuth and cleanup contracts. The [runbook](docs/RUNBOOK.md#google-gen-ai-upgrade-checks)
+lists the checks.
+
 ## Writing issues
 
 Search open and closed issues first, then file one actionable problem or
