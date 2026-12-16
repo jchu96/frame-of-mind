@@ -218,8 +218,8 @@ test("one measure finds every edge of a recording, and a line is quiet only when
   expect(masked.fullBandStart).toHaveLength(1);
   expect(await quiet(masked)).toBeUndefined();
   expect(await quiet({ ...masked, fullBandStart: [] })).toBe(true);
-  // Never by that much: the full band alone.
-  const plain = classify(lowWord(0));
+  // Just under half: the full band alone.
+  const plain = classify(lowWord(599));
   expect(plain.start).toHaveLength(1);
   expect(plain).not.toHaveProperty("fullBandStart");
 });

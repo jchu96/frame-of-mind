@@ -30,7 +30,7 @@ A change for one fault: **low rumble hid quiet speech.** The quiet-line marks an
 | The same meetings, close microphones: edges within 100 ms (of 412) | 151 | 149 |
 
 - The meetings are from the AMI Meeting Corpus (CC BY 4.0), checked against its word times, which are themselves approximate. None of its audio or text is in this repository.
-- An edge found before can be lost on such a recording, when its sound is mostly low: the result is then `no-boundary`.
+- An edge found before can be lost on such a recording, when its sound is mostly low. The result is then `no-boundary`, or the nearest edge of another remark within the search window, as for any remark the measure misses.
 - Still open: rumble that raises fewer than half of the local floors is measured as before; a strong tone near the voice (150 Hz, say) can still hide quiet speech; from a table microphone about two edges in three have no boundary, and traffic can still place an edge up to about 210 ms outside the remark.
 
 ## [0.6.19] - 2026-12-10

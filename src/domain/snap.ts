@@ -129,9 +129,11 @@ export class SpeechMeter {
     const { length } = this.envelope;
     for (const [blocks, squares] of [[this.envelope.blocks, this.squares], [this.envelope.voiceBlocks!, this.voiceSquares]] as const) {
       if (length % BLOCK === 0) blocks.push(new Float32Array(BLOCK));
-      // The filter settles within the first window; a slice can open mid-wave, and that step is not sound.
-      blocks[blocks.length - 1]![length % BLOCK] = length === 0 && blocks === this.envelope.voiceBlocks ? -96 : decibels(squares);
+      blocks[blocks.length - 1]![length % BLOCK] = decibels(squares);
     }
+    // The filter settles within the first window. A slice can open mid-wave, and that step is not sound.
+    const opening = this.envelope.voiceBlocks![0]!;
+    if (length === 1) opening[0] = Math.min(opening[0]!, opening[1]!);
     this.envelope.length++;
     this.squares = this.voiceSquares = this.samples = 0;
   }
