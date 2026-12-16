@@ -1360,6 +1360,7 @@ metadata, OAuth, and cleanup contracts.
 | [Recipes](docs/RECIPES.md) | built-in intent, charters, custom recipe schema |
 | [Meeting-to-issue runbook](docs/MEETING_TO_ISSUE_RUNBOOK.md) | end-to-end meeting → GitHub workflow |
 | [Video understanding](docs/VIDEO_UNDERSTANDING.md) | Gemini video/prompt behavior, deep analysis |
+| [Audio choices](docs/AUDIO_CHOICES.md) | which audio models were compared, and why |
 | [Artifact composition](docs/ARTIFACT_COMPOSITION.md) | evidence-to-deliverable quality contract |
 | [Gemini credentials](docs/CREDENTIALS.md) | keys, restrictions, rotation, Vertex differences |
 | [Data classification](docs/DATA_CLASSIFICATION.md) | public/internal/sensitive-runtime locations, retention, visibility, repository hygiene |
