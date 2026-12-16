@@ -1035,8 +1035,8 @@ The speakers header and optional transcript JSON record the canonical tag as
 - A line whose own span holds no measured sound is marked `quiet: true` in the transcript JSON and
   counted in `quietLines`. When the count is above zero, `transcribe` prints
   `note: <n> line(s) sit where no sound was measured.` and derived analysis records the same
-  sentence as a run warning. Treat a marked line as worth a look, not as proven wrong: the mark
-  only catches a line written into true silence.
+  sentence as a run warning. Treat a marked line as worth a look, not as proven wrong: on three real
+  meetings recorded from the table, 11 of 215 spoken remarks of three words or more held no measured sound.
 - Before uploading, `analyze` and `transcribe` write `retention: provider` or `retention: run` to stderr. Read `retention` and any measured `tokens` (`promptTokens`, `outputTokens`, `totalTokens`) from their JSON success documents.
   For the Gemini breakdown, read `tokenUsage` in `manifest.json`. `usageCalls` lists model sends in chronological order. Group by `call` and look for `attempt` above 1. `resendReason` distinguishes an HTTP status, a missing reply, and a validation repair. `durationMs` measures each send separately. A missing `usage` means the provider supplied no usable counts. Second-engine counts appear only on the individual call. After failure, read both fields in `failure-manifest.json` for usage up to publication. A `no-reply` entry can include a request still open at that point. The JSON error details include `tokens` when measured. The transcript JSON’s `windowStarts` gives the owned source seconds, for example `[0, 600, 1200]` for a 1,500-second recording.
 - `--retention provider|run` overrides `FRAME_OF_MIND_UPLOAD_RETENTION`; default
@@ -1100,8 +1100,12 @@ Speech must exceed the local floor by 10 dB for at least 80 ms. The tool then
 follows each quiet shoulder out to 1.5 dB above the floor. On the synthetic
 bench, noise 32 dB below speech produced no inward error over one 40 ms frame.
 The largest outward error there was 84 ms. On a second synthetic bench with noise that moves
-(traffic, a drifting room tone) an edge landed up to about 175 ms outside the remark; that is not fixed.
-Real-room accuracy remains unmeasured.
+(traffic, a drifting room tone) an edge landed up to about 210 ms outside the remark; that is not fixed.
+Where low sound (rumble, mains hum) raises the local floor by 8 dB or more, the
+level is measured above 300 Hz instead of over the whole band; `floorDbfs` and
+`speechAboveFloorDb` then describe that band. Other recordings are measured as
+before. Real rooms: see the AMI figures in the README. From a table microphone
+about two edges in three have no boundary.
 
 Read `floorDbfs` at the first or last speech window and `speechAboveFloorDb`
 for the mean power of the detected speech run in dB relative to that floor.

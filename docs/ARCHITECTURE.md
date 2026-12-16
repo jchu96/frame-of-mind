@@ -369,7 +369,8 @@ file clock. Complete 80-sample windows place edges on a 10 ms grid. The service
 reads the source sample rate of the same first audio stream with ffprobe.
 Accuracy is about ±50 ms at 32 kHz or higher and ±200 ms at lower or unknown
 rates. A centered 30 s noise-floor estimate identifies speech groups lasting
-at least 80 ms. The selector retains each group's extent before applying the
+at least 80 ms. Each window is metered over the whole band and above 300 Hz; the
+second is used where low sound raises the local floor by 8 dB or more. The selector retains each group's extent before applying the
 pause threshold, so an outward proposal can only reach the edge of its own group.
 Word identity, speaker identity and editorial intent require other evidence.
 The selector checks model ranges together and rolls back

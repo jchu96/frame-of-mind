@@ -1,6 +1,8 @@
 import { expect, test } from "vitest";
 import { classify, proposeRecords, selectEdge, snapSettings, speechLevels, SpeechMeter, summarizeSnaps, type Boundaries, type Edge } from "../src/domain/snap.js";
 
+import { markQuietLines } from "../src/services/transcript-coverage.js";
+
 type Burst = [number, number];
 function generated(bursts: Burst[], durationMs: number, speech = 12000, ambient = 0) {
   const pcm = Buffer.alloc(durationMs * 16);
@@ -153,4 +155,45 @@ test("speech confidence uses mean power and flags a run with no complete window"
   expect(speechLevels(1, 1, -59.9)).toMatchObject({ noisy: true });
   expect(speechLevels(1, 1, -38)).toMatchObject({ speechAboveFloorDb: 38, noisy: true });
   expect(speechLevels(0, 0, -54)).toEqual({ floorDbfs: -54, noisy: true });
+});
+
+/** 20 s at 8 kHz: a speech-like pair of tones from 5 to 7 s and 12 to 15 s, over a steady bed. */
+function talkOver(speech: number, bed: (seconds: number, i: number) => number) {
+  const pcm = Buffer.alloc(20 * 16000);
+  for (let i = 0; i < pcm.length / 2; i++) {
+    const t = i / 8000, on = (t >= 5 && t < 7) || (t >= 12 && t < 15);
+    const tone = Math.sin(2 * Math.PI * 500 * t) + 0.5 * Math.sin(2 * Math.PI * 1500 * t);
+    pcm.writeInt16LE(Math.round(32767 * ((on ? speech * tone : 0) + bed(t, i))), i * 2);
+  }
+  const meter = new SpeechMeter(0);
+  meter.write(pcm);
+  return meter.finish()!;
+}
+
+test("quiet speech over a louder low rumble is measured, and only the line in the pause is marked quiet", async () => {
+  const envelope = talkOver(0.01, t => 0.1 * (Math.sin(2 * Math.PI * 50 * t) + Math.sin(2 * Math.PI * 80 * t)));
+  // The full band alone, as released through 0.6.19, finds no speech here.
+  expect(classify({ ...envelope, voiceBlocks: undefined }).start).toEqual([]);
+
+  const edges = classify(envelope);
+  expect(edges.start).toHaveLength(2);
+  for (const [edge, request, truth] of [["start", 5000, 5000], ["end", 7000, 7000], ["start", 12000, 12000], ["end", 15000, 15000]] as const) {
+    const result = select(edges, edge, request);
+    expect(result.status).toBe("snapped");
+    if (result.status === "snapped") expect(Math.abs(request + result.shiftMs - truth)).toBeLessThanOrEqual(20);
+  }
+  const line = (start: string, end: string) => ({ start, end, text: "words", speaker: "Speaker 1" });
+  const marked = await markQuietLines([line("00:00:05", "00:00:07"), line("00:00:08", "00:00:11"), line("00:00:12", "00:00:15")] as never, edges, () => {});
+  expect(marked.segments.map(segment => segment.quiet)).toEqual([undefined, true, undefined]);
+});
+
+test.each([["silence", 0], ["hiss", 0.002]])("speech at normal level over %s keeps every full-band edge, floor and level", (_, amplitude) => {
+  let seed = 12345;
+  const envelope = talkOver(0.2, () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return amplitude * (seed / 2 ** 31 - 1);
+  });
+  const released = classify({ ...envelope, voiceBlocks: undefined });
+  expect(released.start).toHaveLength(2);
+  expect(classify(envelope)).toEqual(released);
 });
