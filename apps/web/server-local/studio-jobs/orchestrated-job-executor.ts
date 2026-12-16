@@ -117,8 +117,11 @@ export class OrchestratedAnalysisJobExecutor implements AnalysisJobExecutor {
       }).catch(() => {
         throw new AnalysisExecutionIndeterminateError();
       });
-      const expectedSchemaVersion = "provider" in job.input.context ? 2 : 3;
-      if (validated.analysis.schemaVersion !== expectedSchemaVersion) {
+      // The orchestrator writes analysis 4 (meeting) or 5 (video-only); 2 and 3
+      // are the historical forms of the same two kinds.
+      const acceptedSchemaVersions: readonly number[] =
+        "provider" in job.input.context ? [2, 4] : [3, 5];
+      if (!acceptedSchemaVersions.includes(validated.analysis.schemaVersion)) {
         throw new AnalysisExecutionIndeterminateError();
       }
       return {
