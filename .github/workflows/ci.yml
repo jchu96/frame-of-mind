@@ -148,16 +148,7 @@ jobs:
       - name: Reject high or critical production advisories
         if: ${{ !cancelled() }}
         # Review by: 2027-03-04 (protects: user). This is the only audit of what the hosted Worker and the local Studio run.
-        # No patched release; no user-supplied glob patterns or vulnerable matcher
-        # code in the CLI, local Studio server, or hosted Worker builds. Owner: hub.
-        # Remove when the advisory names a patched version; re-decide by 2026-12-18.
-        run: |
-          today="$(date -u +%F)"
-          if [[ "$today" > "2026-12-18" ]]; then
-            echo "AUDIT_EXCEPTION_EXPIRED GHSA-fc5q-39xc-vjpf review-by=2026-12-18"
-            exit 1
-          fi
-          bun audit --production --audit-level=high --ignore=GHSA-fc5q-39xc-vjpf
+        run: bun audit --production --audit-level=high
 
   fresh-clone:
     strategy:
