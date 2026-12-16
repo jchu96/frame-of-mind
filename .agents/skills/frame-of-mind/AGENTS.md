@@ -21,7 +21,8 @@
 
 ## Verification
 
-- Run the skill-creator `quick_validate.py` after edits.
+- Check line count and front matter after edits; `quick_validate.py` from the
+  skill-creator skill does both if installed (it is not in this repository).
 - Forward-test setup, normal analysis, missing media, failed OAuth, hosted
   access requests, and maintainer-admin routing scenarios.
 - Keep detailed credential, recipe, and installation guidance in repository docs.

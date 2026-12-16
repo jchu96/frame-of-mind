@@ -18,11 +18,3 @@
 | Typecheck web contracts | `bun run typecheck:web` |
 | Test web consumers | `bun run test:web` |
 | Verify hosted portability | `bun run build:web:cloudflare` |
-
-## Commit Attribution
-
-AI commits MUST include:
-
-```text
-Co-Authored-By: (the agent's name and attribution byline)
-```

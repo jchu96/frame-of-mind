@@ -5,7 +5,7 @@
 | Task | Command |
 |------|---------|
 | Browser smoke | `bun run test:e2e` |
-| Hosted Workers | `bun run test:e2e:hosted` |
+| Hosted Workers HTTP + journey | `bun run test:e2e:hosted` (runs `scripts/test-hosted-workflows-http.ts`; `hosted/*.spec.ts` run under `bun run check:e2e`) |
 | Human hosted Studio | `bun run hosted:local` |
 | Reviewer regressions | `bun run test:e2e:adversarial` |
 | Deployed canary | `bun run test:e2e:canary` |

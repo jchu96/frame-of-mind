@@ -1,9 +1,5 @@
 # Local Studio Server Instructions
 
-## Package Manager
-
-Use **Bun 1.4.4+**: `bun install --frozen-lockfile`, `bun test`, `bun run typecheck:web`.
-
 ## Boundary
 
 - Keep this tree local-only and register it only when `FRAME_OF_MIND_STUDIO=1`.
@@ -29,13 +25,5 @@ Use **Bun 1.4.4+**: `bun install --frozen-lockfile`, `bun test`, `bun run typech
 |---|---|
 | Local server tests | `bun test apps/web/test/<name>.test.ts` |
 | Web typecheck | `bun run typecheck:web` |
-| Local Studio build | `FRAME_OF_MIND_STUDIO=1 FRAME_OF_MIND_STUDIO_BOOTSTRAP_TOKEN=synthetic-build-token-1234567890 bun run build:web` |
+| Local Studio build | `FRAME_OF_MIND_STUDIO=1 bun run build:web` |
 | Hosted exclusion | `bun run build:web:cloudflare` |
-
-## Commit Attribution
-
-AI commits MUST include:
-
-```text
-Co-Authored-By: (the agent's name and attribution byline)
-```

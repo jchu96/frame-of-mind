@@ -3,8 +3,8 @@
 - Keep this page tree build-time local-only and registered only when
   `FRAME_OF_MIND_STUDIO=1`.
 - Keep the Studio dashboard frame behind the build-time `#frame-app` alias.
-  Review-only and Cloudflare builds must resolve the pass-through frame and
-  retain the existing SSR review header.
+  Review-only builds resolve the pass-through frame and SSR review header;
+  hosted Cloudflare builds resolve `server-hosted/studio-ui/app-frame.vue`.
 - Keep `app/assets/css/main.css` explicitly pointed at this directory with
   Tailwind v4 `@source`. Build-injected pages outside `app/` can compile while
   silently losing utilities that appear only in this tree.

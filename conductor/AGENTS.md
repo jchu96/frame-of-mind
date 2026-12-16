@@ -4,7 +4,7 @@
 
 - Read `product.md`, `tech-stack.md`, and `workflow.md` before changing a track.
 - `tracks.md` is the registry; each active track owns `spec.md`, `plan.md`,
-  `review.md`, `index.md`, and `metadata.json`.
+  `index.md` and `metadata.json`, and optionally `review.md`.
 - Architecture and trust-boundary decisions remain canonical in `docs/adr/`.
 
 ## Synchronization
@@ -24,12 +24,4 @@
 |------|---------|
 | Find pending work | `rg -n '^- \[ \]' conductor/tracks/<track>/plan.md` |
 | Check formatting | `git diff --check -- conductor/` |
-| Run a phase gate | `bun run check` |
-
-## Commit Attribution
-
-AI commits MUST include:
-
-```text
-Co-Authored-By: (the agent's name and attribution byline)
-```
+| Run a phase gate | `bun run check:pr` |

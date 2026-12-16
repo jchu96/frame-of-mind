@@ -6,8 +6,10 @@
 - Run `bun run check:pr` (fast/local only) on pushes and pull requests.
 - Keep the complete hosted lane in nightly/manual `serial-check` and the checked deploy prerequisite.
 - Preserve required `auth-contract`, `browser-e2e`, and all three `fresh-clone` jobs.
-- Fail CI for high or critical production dependency advisories.
-- Keep workflows read-only unless a separate release process is approved.
+- Fail the PR `check` job on high or critical advisories in packages shipped in
+  the CLI (`scripts/audit-shipped.mjs`); the full production audit runs in `serial-check`.
+- Keep workflow permissions read-only; only the tag-triggered release job may
+  write contents.
 - Never expose repository, Bluedot, or Gemini secrets to pull-request code.
 
 ## Dependency Updates

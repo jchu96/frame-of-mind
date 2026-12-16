@@ -6,10 +6,11 @@
   principal-scoped job receipt before doing work.
 - Spend is law: reservations are atomic in D1, overruns fail closed, and every
   Gemini call stays inside the reserved plan. Never widen a cap in code.
-- `src/spend.ts`, `src/contracts.ts`, and `src/telemetry-contract.ts` are
+- `src/spend.ts`, `src/contracts.ts`, `src/telemetry-contract.ts`,
+  `src/media.ts`, `src/repository.ts` and `src/media-repository.ts` are
   versioned contracts shared with `apps/web/server-hosted`; change them only
   with matching contract-test updates.
 - Telemetry is codes and structural fields only — no free text, emails,
   transcripts, or media bytes.
-- Gate with `bun run test:hosted-workflows-http` (+ `:better-auth`) and the
-  sharded lane; the operator `wrangler.jsonc` here is gitignored.
+- Gate with `bun run test:hosted-workflows-http` and
+  `bun run check:lane:hosted`; the operator `wrangler.jsonc` here is gitignored.
