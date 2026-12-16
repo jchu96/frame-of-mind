@@ -849,14 +849,16 @@ The tool finds speech 10 dB above the local noise floor and follows each edge
 out to 1.5 dB above that floor. On synthetic speech with steady noise 32 dB
 below speech, no edge cut more than one frame into a word. One edge extended
 84 ms outward.
-Rumble and mains hum sit below the voice and can hide quiet speech. Where they
-raise the local floor by 8 dB or more, the tool measures the level above 300 Hz
-instead of over the whole band. Other recordings are measured as before.
+Rumble and mains hum can hide quiet speech. When they raise the local floor by
+8 dB or more for at least half of the audio measured, the tool measures the
+level after a 300 Hz high-pass filter. Other recordings are measured as before.
+The filter is gradual: a strong tone near the voice, such as 150 Hz, can still
+hide quiet speech.
 On three real meetings from the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/)
 (CC BY 4.0), checked against its word times, a microphone on the table gave a
-boundary for 144 of 412 edges: 91 within 100 ms of the word, 43 further inside
+boundary for 143 of 412 edges: 92 within 100 ms of the word, 41 further inside
 the speech and 10 further outside. The same meetings on close microphones gave
-193: 148, 27 and 18. Those word times are themselves approximate.
+193: 149, 26 and 18. Those word times are themselves approximate.
 Each snap reports the local floor (`floorDbfs`) and how far the detected speech
 stood above it (`speechAboveFloorDb`). The clean-sound precision is claimed only on clean sound: at 60 dB of contrast or more. Below that the snap
 keeps the measured time, sets `noisy: true` and reports ±300 ms precision on sound alone. A word that agrees can widen that radius. On synthetic benches no level line separated right edges from wrong

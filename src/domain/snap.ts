@@ -64,9 +64,9 @@ const WINDOW_MS = 10;
 const BLOCK = 1000;
 const FIND_DB = 10;
 const EDGE_DB = 1.5;
-// Rumble and hum sit below the voice band and can hide quiet speech. Where they raise the floor by this much,
-// level is measured above 300 Hz instead. Room tone and hiss differ by about 5 dB and keep the full band:
-// the band alone moves their edges outward.
+// Rumble and hum can hide quiet speech. When they raise the floor by this much for at least half of the windows,
+// the whole measurement uses the level after a 300 Hz high-pass. Room tone and hiss differ by about 5 dB and keep
+// the full band: the high-pass moves their edges outward. One choice per measurement, so no run mixes the two.
 const LOW_SOUND_DB = 8;
 // One 2-pole Butterworth high-pass section at 300 Hz for 8 kHz samples; the meter runs two in series.
 const HIGH_PASS = (() => {
@@ -78,7 +78,7 @@ export interface Envelope {
   sourceSampleRateHz?: number;
   startMs: number;
   blocks: Float32Array[];
-  /** The same windows measured above 300 Hz. */
+  /** The same windows after a 300 Hz high-pass. */
   voiceBlocks?: Float32Array[];
   length: number;
 }
@@ -91,7 +91,7 @@ export class SpeechMeter {
   private samples = 0;
   private squares = 0;
   private voiceSquares = 0;
-  private readonly delay = [0, 0, 0, 0];
+  private delay: number[] | undefined;
   bytes = 0;
 
   constructor(firstSample: number) {
@@ -114,7 +114,8 @@ export class SpeechMeter {
   private sample(unsigned: number) {
     const sample = unsigned >= 32768 ? unsigned - 65536 : unsigned;
     const { b0, b1, a1, a2 } = HIGH_PASS;
-    const delay = this.delay;
+    // Start settled on the first sample: a slice can open on an offset, and a step there would read as sound.
+    const delay = this.delay ??= [-b0 * sample, b0 * sample, 0, 0];
     let voice = sample;
     for (let i = 0; i < 4; i += 2) {
       const input = voice;
@@ -184,13 +185,19 @@ function localFloors(blocks: Float32Array[], length: number): Float32Array {
 }
 
 export function classify(envelope: Envelope): Boundaries {
-  const { startMs, length, blocks, voiceBlocks } = envelope;
-  const floors = localFloors(blocks, length);
-  const voiceFloors = voiceBlocks && localFloors(voiceBlocks, length);
-  const voiceOnly = (i: number) => voiceFloors !== undefined && floors[i]! - voiceFloors[i]! >= LOW_SOUND_DB;
-  const level = (i: number) => levelAt(voiceOnly(i) ? voiceBlocks! : blocks, i);
-  const floor = (i: number) => voiceOnly(i) ? voiceFloors![i]! : floors[i]!;
-  const above = (i: number, db: number) => level(i) > floor(i) + db;
+  const { startMs, length, voiceBlocks } = envelope;
+  let { blocks } = envelope;
+  let floors = localFloors(blocks, length);
+  if (voiceBlocks) {
+    const voiceFloors = localFloors(voiceBlocks, length);
+    const masked = floors.reduce((count, floor, i) => count + Number(floor - voiceFloors[i]! >= LOW_SOUND_DB), 0);
+    if (masked > 0 && masked * 2 >= length) {
+      blocks = voiceBlocks;
+      floors = voiceFloors;
+    }
+  }
+  const level = (i: number) => levelAt(blocks, i);
+  const above = (i: number, db: number) => level(i) > floors[i]! + db;
   const ms = (i: number) => startMs + i * WINDOW_MS;
   const boundaries: Boundaries = { start: [], end: [], precisionMs: (envelope.sourceSampleRateHz ?? 0) >= 32000 ? 50 : 200 };
   let previousEnd = 0;
@@ -218,11 +225,11 @@ export function classify(envelope: Envelope): Boundaries {
     if (coreLength >= 8) {
       boundaries.start.push({
         ms: ms(onset), oppositeMs: ms(i), coreStartMs: ms(coreStart), coreEndMs: ms(coreStart + coreLength),
-        sound: speechLevels(powerSum, coreLength, floor(onset)),
+        sound: speechLevels(powerSum, coreLength, floors[onset]!),
         gapMs: (onset - previousEnd) * WINDOW_MS, gapLowerBound: previousEnd === 0,
       });
       pendingEnd = { ms: ms(i), oppositeMs: ms(onset), gapMs: 0, gapLowerBound: false,
-        sound: speechLevels(powerSum, coreLength, floor(i - 1)) };
+        sound: speechLevels(powerSum, coreLength, floors[i - 1]!) };
     }
     previousEnd = i;
   }

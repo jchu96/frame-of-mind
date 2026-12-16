@@ -1101,9 +1101,9 @@ follows each quiet shoulder out to 1.5 dB above the floor. On the synthetic
 bench, noise 32 dB below speech produced no inward error over one 40 ms frame.
 The largest outward error there was 84 ms. On a second synthetic bench with noise that moves
 (traffic, a drifting room tone) an edge landed up to about 210 ms outside the remark; that is not fixed.
-Where low sound (rumble, mains hum) raises the local floor by 8 dB or more, the
-level is measured above 300 Hz instead of over the whole band; `floorDbfs` and
-`speechAboveFloorDb` then describe that band. Other recordings are measured as
+When low sound (rumble, mains hum) raises the local floor by 8 dB or more for at
+least half of the audio measured, every level comes after a 300 Hz high-pass;
+`floorDbfs` and `speechAboveFloorDb` then describe the filtered sound. Other recordings are measured as
 before. Real rooms: see the AMI figures in the README. From a table microphone
 about two edges in three have no boundary.
 

@@ -9,11 +9,11 @@ A change for one fault: **low rumble hid quiet speech.** The quiet-line marks an
 
 ### Changed
 
-- **Where low sound sets the floor, level is measured above 300 Hz.** The tool now meters both the whole band and the part above 300 Hz. Where the first floor stands 8 dB or more above the second, the second is used, for the quiet-line marks, `snap` and `--snap speech`. `floorDbfs` and `speechAboveFloorDb` then describe that band.
+- **When low sound sets the floor, level is measured after a 300 Hz high-pass.** The tool now meters both the whole band and the filtered sound. When the first floor stands 8 dB or more above the second for at least half of the audio measured, the second is used throughout, for the quiet-line marks, `snap` and `--snap speech`. `floorDbfs` and `speechAboveFloorDb` then describe the filtered sound.
 
 ### Not changed
 
-- A recording whose floor is not set by low sound. Using the upper band everywhere was tried and not taken: on synthetic room tone it moved edges as far as 745 ms outside the remark, and the full band keeps them.
+- A recording whose floor is not set by low sound. Using the filter everywhere was tried and not taken: on synthetic room tone it moved edges as far as 745 ms outside the remark, and the full band keeps them.
 - Options, output fields, the 10 dB and 1.5 dB thresholds, the ffmpeg call and the stated precisions.
 
 ### What was measured
@@ -24,12 +24,12 @@ A change for one fault: **low rumble hid quiet speech.** The quiet-line marks an
 | Synthetic, mains hum (of 128) | 98 | 128 |
 | Synthetic, traffic (of 128) | 71 | 92 |
 | Synthetic, clean, hiss and room tone (of 264) | 213 | 213 |
-| Three real meetings, table microphone: edges within 100 ms (of 412) | 46 | 91 |
+| Three real meetings, table microphone: edges within 100 ms (of 412) | 46 | 92 |
 | The same, spoken remarks wrongly marked quiet (of 215) | 24 | 11 |
-| The same meetings, close microphones: edges within 100 ms (of 412) | 151 | 148 |
+| The same meetings, close microphones: edges within 100 ms (of 412) | 151 | 149 |
 
 - The meetings are from the AMI Meeting Corpus (CC BY 4.0), checked against its word times, which are themselves approximate. None of its audio or text is in this repository.
-- Still open: from a table microphone about two edges in three have no boundary, and traffic can still place an edge up to about 210 ms outside the remark.
+- Still open: rumble in less than half of a recording is measured as before; a strong tone near the voice (150 Hz, say) can still hide quiet speech; from a table microphone about two edges in three have no boundary, and traffic can still place an edge up to about 210 ms outside the remark.
 
 ## [0.6.19] - 2026-12-10
 

@@ -166,7 +166,8 @@ function talkOver(speech: number, bed: (seconds: number, i: number) => number) {
     pcm.writeInt16LE(Math.round(32767 * ((on ? speech * tone : 0) + bed(t, i))), i * 2);
   }
   const meter = new SpeechMeter(0);
-  meter.write(pcm);
+  // Odd chunks split samples and windows, so the filter must carry its state across writes.
+  for (let i = 0; i < pcm.length; i += 313) meter.write(pcm.subarray(i, i + 313));
   return meter.finish()!;
 }
 
@@ -196,4 +197,26 @@ test.each([["silence", 0], ["hiss", 0.002]])("speech at normal level over %s kee
   const released = classify({ ...envelope, voiceBlocks: undefined });
   expect(released.start).toHaveLength(2);
   expect(classify(envelope)).toEqual(released);
+});
+
+test("a low-sound difference that comes and goes never changes the measure inside a word", () => {
+  // The two floors differ by 8.5 dB early on and by 7.5 dB later; the word lies across the change.
+  const blocks = [0, 1, 2].map(() => new Float32Array(1000).fill(-51.5));
+  const voiceBlocks = [0, 1, 2].map(() => new Float32Array(1000).fill(-59));
+  voiceBlocks[0]!.fill(-60, 0, 600);
+  blocks[1]!.fill(-40, 496, 508);
+  voiceBlocks[1]!.fill(-52, 496, 508);
+  const envelope = { blocks, startMs: 0, length: 3000 };
+  const released = classify(envelope);
+  expect(released.start).toHaveLength(1);
+  // Either measure is taken whole: here the early difference covers half of the windows or more, or it does not.
+  expect([released, classify({ ...envelope, blocks: voiceBlocks })]).toContainEqual(classify({ ...envelope, voiceBlocks }));
+});
+
+test("a measurement that opens on a constant offset hears no sound at its first sample", () => {
+  const meter = new SpeechMeter(0);
+  const pcm = Buffer.alloc(16000);
+  for (let i = 0; i < 8000; i++) pcm.writeInt16LE(3277, i * 2);
+  meter.write(pcm);
+  expect(meter.finish()!.voiceBlocks![0]!.subarray(0, 100).every(level => level === -96)).toBe(true);
 });
