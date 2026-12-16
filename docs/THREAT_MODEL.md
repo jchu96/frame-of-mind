@@ -274,7 +274,7 @@ request tests for every local-only endpoint family.
 
 | Scenario | Expected result | Operator action |
 |---|---|---|
-| Invalid or reused bootstrap | 401 or 404; no cookie; no log disclosure | Restart Studio if capability may have leaked |
+| Invalid or reused bootstrap | 403 (400 if malformed, 413 if oversized); no cookie; no log disclosure | Restart Studio if capability may have leaked |
 | Host or origin mismatch | Reject before body processing | Inspect local DNS and browser extensions |
 | Upload exceeds limit | Abort stream and clean partial staging | Select a smaller recording |
 | Insufficient disk | Reject reservation or write; never seal | Free disk and explicitly retry |

@@ -379,8 +379,8 @@ A recipe may replace the two instruction strings with a structured charter
 (ADR 0016). The executor renders charter slots deterministically —
 positive-before-negative, after the media and context blocks, under the
 untrusted-data guard — so charter content selects intent but can never occupy
-a policy position in the prompt. The built-in `issue-review` recipe ships as a
-charter.
+a policy position in the prompt. The built-in `issue-review` and `teaching-points` recipes ship as
+charters.
 
 ```json
 {
@@ -512,9 +512,9 @@ Built-in recipe IDs remain stable. Material behavior changes require:
 - updated examples;
 - release version evaluation.
 
-Custom recipes are embedded by identity, not full text, in the current manifest.
-For long-lived compliance use, keep the recipe file in a versioned authorized
-repository and record its hash in a future manifest revision.
+Custom recipes are recorded by identity and SHA-256 (`recipe.sha256`), not full
+text, in the manifest. For long-lived compliance use, keep the recipe file in a
+versioned authorized repository.
 
 ## Review checklist
 

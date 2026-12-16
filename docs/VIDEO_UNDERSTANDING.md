@@ -96,6 +96,11 @@ immediately. Pass `--no-derived-transcript` to skip the rung and analyze the
 recording alone; a missing ffmpeg, a silent recording, or a failed
 transcription produces a warning and the same transcript-less run.
 
+Recordings longer than ten minutes are transcribed in ten-minute windows, each
+with a short lead-in overlap, then stitched back onto recording time. If any
+window fails, the run continues with no transcript rather than one containing a
+silent gap.
+
 Because the transcript comes from the recording being analyzed, its alignment
 offset is zero by construction rather than model-estimated. Speakers carry
 generic `Speaker N` labels derived from voice alone. Attributing a name to a

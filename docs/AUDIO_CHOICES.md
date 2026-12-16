@@ -1,8 +1,8 @@
 # Audio choices
 
 Which models and measurements handle sound in Frame of Mind, what they were
-compared with, and what has not been tested. How each one works is in
-[Architecture](ARCHITECTURE.md) and the README's "Snapping to speech" section.
+compared with, and what has not been tested. How the speech measurement works is
+in [Clocks and snapping](CLOCKS.md#snapping-to-speech).
 
 Reviewed 2026-12-16 at v0.6.20.
 

@@ -72,6 +72,12 @@ The [CLI and MCP contract](MCP_TOOLS.md) lists the current interfaces.
     Download the release and verify its checksums and commit as described in the
     [release procedure](RUNBOOK.md#10-release-procedure).
 
+> [!NOTE]
+> `gate-lock` is a wrapper on the maintainers' shared machines that stops two
+> heavy gates running at once. It is not in this repository; elsewhere, run the
+> command without it.
+
+
 ### Release history
 
 - `v0.4.0` tags merge commit `2f27ad7`; its GitHub release was backfilled on

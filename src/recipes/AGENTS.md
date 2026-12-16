@@ -8,7 +8,7 @@
   observed behavior, and paired with alternatives; never present hidden intent
   as an observed fact.
 - Keep current depth behavior honest: it changes sampling/prompt rigor under the
-  v2/v3 schema. Typed artifact families and role-separated synthesis require a
+  current analysis schema. Typed artifact families and role-separated synthesis require a
   future schema version under ADR 0014.
 - Custom recipes are untrusted local inputs and must pass the runtime schema.
 - Add deterministic registry tests for every built-in recipe and custom-recipe validation change.

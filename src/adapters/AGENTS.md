@@ -16,20 +16,20 @@
   speaker labels (never guessed names) for the services formatter to render as
   canonical `[HH:MM:SS] Speaker N: text` lines. It reuses the resumable
   upload, structured-output, one-regeneration, and cleanup machinery, and
-  uploads only ADTS AAC as `audio/aac` — Gemini does not accept
-  `audio/mp4`/`.m4a`. Normalize only the lossless short timestamp variants:
+  uploads ADTS AAC as `audio/aac`, or PCM WAV as `audio/wav` for a range —
+  never `audio/mp4`/`.m4a`. Normalize only the lossless short timestamp variants:
   bare `MM:SS` to `00:MM:SS` and single-digit-hour `H:MM:SS` to `0H:MM:SS`.
 - Validate signed Bluedot URLs against the exact HTTPS host and every redirect.
 - Normalize Granola absolute transcript times to meeting-relative timestamps.
 - Use Gemini Developer API mode; the Files API is not available through Vertex mode here.
 - Read the vendored official Google Gemini skills and their required hosted
   task documentation before changing Files, video, or structured-output code.
-- Direct resumable upload is the shipped v0.3.0 transport. Keep it isolated,
+- Direct resumable upload is the shipped transport. Keep it isolated,
   typed, streaming, redirect-disabled, exact-host validated, and
   cleanup-equivalent.
-- Treat Interactions `response_format` as a verified Beta diagnostic path, not
-  shipped behavior. A production migration requires a separate decision and
-  the same upload, generation, validation, timeout, and cleanup guarantees.
+- Do not move production analysis to the Beta Interactions API without a
+  separate decision keeping the same upload, generation, validation, timeout,
+  and cleanup guarantees.
 - Decode every model response as `unknown` and validate with the stricter
   originating Zod contract, even when the provider accepted its schema subset.
 - A missing, invalid-JSON, or schema-invalid structured response may regenerate

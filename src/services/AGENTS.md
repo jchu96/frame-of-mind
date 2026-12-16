@@ -19,7 +19,7 @@
   write the body only at operator-selected paths outside a run bundle (ADR 0025).
   Analyze deletes remote derived-audio uploads in success and failure paths;
   standalone `transcribe` audio uploads follow operator retention, default
-  provider expiry, with immediate visibility. Local `.aac` derivatives are
+  provider expiry, with immediate visibility. Local `.aac` and `.wav` derivatives are
   removed on every terminal path.
 - CLI provider authorization may be interactive; durable Studio jobs must set
   noninteractive provider auth and fail with reconnect guidance instead of
@@ -45,7 +45,7 @@
 ## Artifacts
 
 - Write `analysis.json`, `analysis-outcome.json`, `analysis.md`, `report.html`,
-  and `manifest.json` together. `contact-sheet.png` is optional: it holds at
+  `manifest.json` and `times.json` together. `contact-sheet.png` is optional: it holds at
   most 100 tiles, and a failure or left-off screenshots warn without failing.
 - Isolate only typed model-response failures per detail candidate. Keep
   schema-valid rejected records, distinguish them from failures, and record

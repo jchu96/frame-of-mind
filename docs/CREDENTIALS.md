@@ -138,6 +138,51 @@ The route uses the source that supplied the key. An inherited Twelve Labs key wi
 
 `FRAME_OF_MIND_TWELVELABS_KEY_COMMAND` selects the second reader for a clean launch. An inherited `[]` disables that engine’s reader on every launch. A merged launch starts no readers. Doctor shows the source and state for each key without starting a reader or printing arguments. In JSON, `key` remains the Gemini report and `keys` contains both reports.
 
+### Where the CLI looks for a key
+
+On a clean launch, ordinary CLI commands select the first available provider key source.
+
+| Order | Source | Selection |
+| --- | --- | --- |
+| 1 | Launch environment | Use the inherited `GEMINI_API_KEY` assignment. |
+| 2 | Key command | Use the launch environment’s `FRAME_OF_MIND_KEY_COMMAND` JSON string array, or the account’s `keyCommand` setting when the variable is absent. |
+| 3 | The working folder’s `.env` | Read the literal assignment when both higher sources are absent. |
+
+An empty or invalid assignment stops the lookup. A failed command ends the run without falling back to the folder key. Run `frameofmind doctor` to see the source without displaying the key. Jobs use only the `GEMINI_API_KEY` in the launch environment.
+
+### Set up a key command
+
+To create a new per-user settings file, substitute the absolute path to your reader. The file holds the command and its literal arguments. The reader writes one key to standard output and leaves standard error empty.
+
+```sh
+case "$(uname -s)" in
+  Darwin) config="$HOME/Library/Application Support/frameofmind" ;;
+  Linux)  config="$HOME/.config/frameofmind" ;;
+esac
+(umask 077 && mkdir -p "$config" && chmod 700 "$config" &&
+  set -C && printf '%s\n' '{"keyCommand":["/absolute/path/to/reader"]}' > "$config/settings.json")
+```
+
+The file must be owned by you with mode 0600 in a directory you own with mode 0700. The CLI refuses a linked settings file. `doctor` never runs the key command, so `unverified` means “set up, not tried.”
+Node’s own debug switches can print the key command’s arguments and environment to stderr, never the key it returns.
+With `--json`, a failed or unavailable key command answers `KEY_REFUSED` with `error.details.reason` set to `key-command`; a key the provider refused answers `KEY_REFUSED` with no `reason`.
+
+On macOS the key command can read the system keychain, so no key sits in a file. Create the item with the system's own tool, which asks for the key without showing it:
+
+```sh
+security add-generic-password -s frameofmind.cli -a gemini-api-key -w
+```
+
+Then use this as the settings file's content:
+
+```json
+{"keyCommand":["/usr/bin/security","find-generic-password","-s","frameofmind.cli","-a","gemini-api-key","-w"]}
+```
+
+Tried once on macOS with a throwaway item made this way: the key was read without a prompt. An item made by another program, or a locked keychain, may ask for a click or a password; the CLI waits 30 seconds and then answers `Key command unavailable.`
+
+Native Windows supports the environment and folder key sources. WSL follows the Linux key-command rules.
+
 ### Private local `.env`
 
 On a clean launch, ordinary CLI commands try the inherited `GEMINI_API_KEY`, the operator’s key command,
@@ -145,7 +190,7 @@ then the working folder’s literal `.env` assignment. An invalid selection or f
 On macOS and Linux, set `keyCommand` in the private account settings file or pass
 the same JSON array through the inherited `FRAME_OF_MIND_KEY_COMMAND`. The file must
 have mode 0600 in a 0700 tool directory. A linked file is refused. See the
-[setup commands](../README.md) in the README. The CLI reads the file as application settings without expansion.
+[setup commands](#set-up-a-key-command) above. The CLI reads the file as application settings without expansion.
 Use `frameofmind doctor` to see the source and settings path. It checks the command without running it.
 Set `FRAME_OF_MIND_KEY_COMMAND='[]'` to skip Gemini key-command lookup for this launch. On a clean launch an ordinary command can then use the folder key. Doctor reports the opt-out in text and as `key.commandDisabledByEnvironment` in JSON.
 Native Windows supports the environment and folder sources. WSL follows Linux.

@@ -115,7 +115,8 @@ Install this skill for both Codex and Claude with:
 bun run install:skill -- --target all
 ```
 
-Use `--force` only to replace a prior Frame of Mind-managed installation. See
+A prior Frame of Mind installation is replaced without `--force`. Use `--force`
+only after reviewing a target that was not installed by this tool: it deletes it. See
 `docs/SKILL_INSTALLATION.md` for portable and Windows paths.
 
 ### Configure Gemini
@@ -476,20 +477,16 @@ contracts, read `docs/project_notes/`. Record reproducible failures in
 architecture decisions in `decisions.md`, and verified milestones by appending
 to `work_log.md`. Never place private runtime content in project notes.
 
-For a PR change on a shared host, run:
-
-```bash
-gate-lock bun run check:pr
-```
-
-The adaptive PR gate runs fast/local for safe documentation changes and
-upgrades contract-bearing paths to the complete sharded tier. Run
-`gate-lock bun run check:sharded` for the complete pre-merge gate. Read
+For a PR change run `bun run check:pr` (on the maintainers' shared machines,
+prefix `gate-lock`, a wrapper not in this repository).
+The PR gate always runs the fast and local lanes; the hosted lane runs nightly,
+on manual dispatch and before every deploy. Run `bun run check:sharded` for all
+three lanes, and `bun run check:lane:hosted` before merging a change the PR gate
+cannot see, such as a `wrangler` or authentication-library update. Read
 `docs/TESTING.md` for lane ownership. `bun run check:auth-contract` is the
 required, secret-free Better Auth/D1 boundary for public pull requests; it uses
 synthetic OAuth identities and ephemeral local D1. Do not add a repository
-secret or enable Better Auth's API-key plugin to make this gate run. Issue #96
-tracks the broader advisory hosted lane.
+secret or enable Better Auth's API-key plugin to make this gate run.
 Use `$ci-gate-design` when changing gate topology or diagnosing a slow or red
 gate; do not weaken coverage to make timing green.
 

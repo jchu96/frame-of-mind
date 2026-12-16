@@ -18,8 +18,9 @@ Worker fixtures are disposable projections.
 
 `bun run test:e2e:all` selects every project. The canary prints a clear SKIP
 when its deployment credentials are absent. `bun run check:e2e` selects hosted
-and adversarial projects and is part of `bun run check`. CI uses
-`bun run test:e2e:ci`, which adds smoke and fails on flaky retries.
+and adversarial projects and is part of `bun run check`. CI's required
+`browser-e2e` job runs `bun run test:e2e:ci`: the smoke project only, failing on
+a flaky retry.
 
 ## Gate tiers
 

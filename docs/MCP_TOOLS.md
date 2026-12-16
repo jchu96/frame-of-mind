@@ -99,7 +99,7 @@ When the local sound measure runs, the transcribe receipt and transcript JSON ca
 `quietLines`, the number of lines whose own span holds no measured sound. Those
 segments carry `quiet: true` in the transcript JSON.
 
-Until a full release carries synchronous `analyze --json`, consumers may rely on
+Prefer `analyze --json`. Text-mode consumers may also rely on
 the text line beginning `Analysis: ` and carrying the run directory, the
 accepted-count and outcome line, the retained-upload line, the `frameofmind:`
 error line, the `Warning: ` prefix and the first line of the speakers file.

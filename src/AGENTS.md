@@ -7,7 +7,9 @@
 - `adapters/`: context providers, OAuth, Gemini, filesystem, and process boundaries.
 - `recipes/`: built-in intent and custom recipe validation.
 - `services/`: workflow orchestration over domain types and adapters.
-- `cli.ts`: argument parsing and human-readable status only.
+- `commands/`: subcommand handlers.
+- `cli.ts`, `cli-main.ts`, `cli-contract.ts`: launch capture, dispatch, argument
+  parsing and the machine output contract.
 
 ## Rules
 
@@ -24,4 +26,4 @@
 
 - Run `bun run typecheck`.
 - Add focused Vitest coverage for deterministic behavior.
-- Run `bun run check` before committing.
+- Run `bun run check:pr` before requesting review.

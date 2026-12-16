@@ -21,7 +21,8 @@
 
 ## Verification
 
-- Run the skill-creator `quick_validate.py` after edits.
+- After edits, check `SKILL.md` is under 500 lines, and run the skill-creator
+  `quick_validate.py` for front matter if installed (it is not in this repository).
 - Forward-test setup, normal analysis, missing media, failed OAuth, hosted
   access requests, and maintainer-admin routing scenarios.
 - Keep detailed credential, recipe, and installation guidance in repository docs.
