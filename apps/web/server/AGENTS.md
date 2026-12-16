@@ -4,6 +4,6 @@
 - Keep authentication middleware ahead of every SSR/API data path.
 - Never log JWTs, import bodies, meeting content, or database rows.
 - Validate route params and bodies before database access; return bounded DTOs
-  and sanitized errors.
+  and sanitized errors, and never echo sensitive inputs in any response.
 - Keep the 2 MiB import bound unless the abuse and retention model is reviewed.
 - Use prepared statements only.

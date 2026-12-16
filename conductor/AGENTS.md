@@ -24,4 +24,5 @@
 |------|---------|
 | Find pending work | `rg -n '^- \[ \]' conductor/tracks/<track>/plan.md` |
 | Check formatting | `git diff --check -- conductor/` |
-| Run a phase gate | `bun run check:pr` |
+| PR gate | `bun run check:pr` |
+| Phase gate | `bun run check:pr`, plus `bun run check:lane:hosted` when the phase touches hosted paths |

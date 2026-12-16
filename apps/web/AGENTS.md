@@ -10,4 +10,6 @@
   `server/utils/auth-policy.ts`.
 - Hosted mode must select an explicit auth mode and fail closed. Bind the
   reference Better Auth session to one `ba:<userId>` principal; validate Access
-  JWTs only in Access or stacked compatibility modes.
+  JWTs only in Access or stacked compatibility modes, checking signature,
+  issuer, audience and algorithm.
+- Local auth-off mode stays loopback-only by default.

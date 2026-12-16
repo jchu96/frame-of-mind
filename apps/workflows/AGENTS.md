@@ -12,5 +12,6 @@
   with matching contract-test updates.
 - Telemetry is codes and structural fields only — no free text, emails,
   transcripts, or media bytes.
-- Gate with `bun run test:hosted-workflows-http` and
+- Gate with `bun run test:hosted-workflows-http`, the same with
+  `FRAME_OF_MIND_HOSTED_CONTRACT_AUTH_MODE=better-auth`, and
   `bun run check:lane:hosted`; the operator `wrangler.jsonc` here is gitignored.
