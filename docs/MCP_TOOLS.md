@@ -23,7 +23,7 @@ same name. Verify it against the release's `SHA256SUMS`.
 | Command | Machine result | JSON Schema |
 | --- | --- | --- |
 | `--version` | `version` matches manifest `toolVersion`. `schemaVersions` maps machine command names (including `version`) to arrays of supported integer majors. | [version](../schemas/cli/version.schema.json) |
-| `capabilities` | `commands[]` gives the command path and registered option spellings. `schemaVersions` lists the commands that support machine output. | [capabilities](../schemas/cli/capabilities.schema.json) |
+| `capabilities` | `commands[]` gives the command path and registered option spellings, including `library add`, `library list` and `library delete`. `schemaVersions` lists the commands that support machine output. `candidates` gives the supported candidates-document majors and the engines that can propose and grade. `maxRangeSeconds` is the longest selection `analyze` and `transcribe` accept. | [capabilities](../schemas/cli/capabilities.schema.json) |
 | `recipes` | `recipes[]` lists built-in recipe IDs and descriptions. | [recipes](../schemas/cli/recipes.schema.json) |
 | `doctor` | Prerequisite checks, tool capabilities, scratch entries and release identity. | [doctor](../schemas/cli/doctor.schema.json) |
 | `calibrate` | Model, measurement time, clip-clock verdict, and flash evidence. | [calibrate](../schemas/cli/calibrate.schema.json) |
@@ -45,14 +45,33 @@ same name. Verify it against the release's `SHA256SUMS`.
 | `transcribe result` | Terminal receipt and absolute run folder, or a typed failure. | [job-result](../schemas/cli/job-result.schema.json) |
 | `transcribe cancel` | Current job and cancellation request. | [job](../schemas/cli/job.schema.json) |
 | `analyze dry-run` | Absolute recording path, bytes, seconds, model and retention. | [dry run](../schemas/cli/analyze-dry-run.schema.json) |
+| `library add` | `entries[]`: one receipt per added file, with `receiptId` and `state`. | [library add](../schemas/cli/library-add.schema.json) |
+| `library list` | `retention`, `lastKnown`, `pendingMultipart` and `entries[]` (receipt, `entryState`, `sourceState`, `ownedByKeyInUse`). A live list adds `adopted` and, on each entry, `checkedInThisRun`. | [library list](../schemas/cli/library-list.schema.json) |
+| `library delete` | `receiptId` and `state`; a deletion that did not finish also names its `reason` and the remaining resources. | [library delete](../schemas/cli/library-delete.schema.json) |
+
+Two more schemas describe files rather than command output:
+[candidates](../schemas/cli/candidates.schema.json), the document `analyze --candidates`
+reads, and [analysis outcome](../schemas/cli/analysis-outcome.schema.json), the
+`analysis-outcome.json` a run writes. The three `library` schemas and the
+`capabilities` schema check only `schemaVersion`; this page describes their
+other members.
 
 ### Doctor report
 
 | Field | Value |
 | --- | --- |
-| `ok` | True exactly when all required checks pass. A completed JSON report exits 1 when a merged launch lacks a usable key or the selected key command is unavailable. Other completed reports exit 0. |
-| `checks[]` | Fixed `name`, boolean `required` and `ok`, and optional human-readable `detail`. Required names are `node` (Node 22+) and `provider_key`. Advisory names are `context_key`, `ffmpeg` and `ffprobe`. |
-| `key.present` | Whether the Gemini key is configured. |
+| `ok` | True when every required check passes and the default route can run. A key can be present while `ok` is false: for example, Twelve Labs scratch receipts that cannot be read safely leave no runnable route. |
+| Exit code | `doctor --json` exits 1 when a key is present but no route can run, or when no key is present and the Gemini key came from a key command, an unknown launch source, or a command switched off by `FRAME_OF_MIND_KEY_COMMAND`. Every other completed report exits 0, including one with `ok: false` because no key is set up at all. Without `--json`, doctor exits 1 when Node is older than 22, no key is present, or no route can run; `--scratch` alone never sets the exit code. |
+| `checks[]` | Fixed `name`, boolean `required` and `ok`, and optional human-readable `detail`. Required names are `node` (Node 22+) and `provider_key`, which passes when either a Gemini or a Twelve Labs key is present. Advisory names are `context_key`, `ffmpeg` and `ffprobe`. |
+| `key` | The Gemini key report: `present`, `source` (`environment`, `dotenv`, `command`, `unknown` or `none`), and when they apply `path`, `state`, `lowerSourcesSkipped` and `commandDisabledByEnvironment`. Kept for readers of earlier builds. |
+| `keys` | `gemini` and `twelvelabs` reports in the same shape, each with `onPurpose`: true when the key came from a key command. |
+| `settingsPath` | Absolute path of the private account settings file. |
+| `enginePlan` | The engines the default route would use, as written in a run manifest. |
+| `routes` | For `default`, `two-engines` and `one-engine`: the `proposer` and `grader` engine (or null) and the `reason`. |
+| `routeHint`, `libraryRouteHint` | Sentences explaining the default route and that naming a library selects Twelve Labs. `routeHint` is absent when there is nothing to explain. |
+| `scratchReceipts` | `readable`, `path` and `pendingMultipart` for the private Twelve Labs receipts. |
+| `catalog` | Last known counts of `kept`, `pending` and `unconfirmed` library receipts (null when unreadable), with `path` and `lastKnown: true`. |
+| `largeRecordingMode` | `multipart`, or `forbidden` with `--forbid-twelvelabs-multipart`. |
 | `artifactRoot` | Absolute default output directory. |
 | `toolVersion` | Version recorded in run manifests. |
 | `commit`, `cliSha256` | Source Git commit and SHA-256 of the running release file. Both are null outside the release bundle. |
@@ -203,7 +222,7 @@ establish upload ownership or expiry.
 | `MODEL_DENIED` | 11 | Requested model is outside the launch grant. |
 | `CALL_LIMIT` | 11 | Admission would exceed the granted number of jobs. |
 | `MEDIA_LIMIT` | 11 | Admission would exceed granted source seconds. |
-| `PROVIDER_LIMIT` | 11 | Dispatch would exceed the granted provider request budget. |
+| `PROVIDER_LIMIT` | 11 | Dispatch would exceed the granted provider request budget. Also, with `error.details.reason` `media-limit`, a recording outside Twelve Labs' size, length or picture limits on `analyze` or `library add`. |
 | `FILE_LIMIT` | 11 | File exceeds the operator's granted per-file byte limit. |
 | `NOT_FOUND` | 20 | Local input or recipe does not exist. |
 | `CAPABILITY_MISSING` | 20 | Required tool, filter or codec is absent, including for snap. |
