@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import metadata from "../../../package.json" with { type: "json" };
-import { Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { describe, expect, test } from "vitest";
 import { MODEL_REQUEST_TIMEOUT_MS as GEMINI_MODEL_TIMEOUT_MS } from "../../../src/adapters/gemini";
 import {
@@ -653,11 +653,11 @@ function hostedInput(mediaId: string): HostedAttemptInput {
 }
 
 async function hostedRepositoryFixture(includeHostedMigration = true) {
-  const miniflare = new Miniflare({
+  const miniflare = new Miniflare(convertV4MiniflareOptions({
     modules: true,
     script: "export default { fetch() { return new Response('ok'); } }",
     d1Databases: { DB: `frame-of-mind-hosted-workflow-test-${crypto.randomUUID()}` },
-  });
+  }));
   try {
     const database = await miniflare.getD1Database("DB");
     const names = [

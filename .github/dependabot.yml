@@ -7,6 +7,12 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    # The repository hygiene check requires a lowercase Conventional Commit
+    # subject; an explicit lowercase prefix makes Dependabot write "bump".
+    commit-message:
+      prefix: build
+      prefix-development: build
+      include: scope
     ignore:
       # TypeScript 5.9 is intentionally pinned until vue-tsc supports the
       # newer compiler API. Node type majors follow the supported runtime.
