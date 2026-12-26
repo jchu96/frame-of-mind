@@ -96,7 +96,7 @@ test("reconciles an unfinished upload and resumes only after file re-selection",
     }),
   ).toBeVisible();
 
-  await page.getByLabel("Local context").check();
+  await page.getByRole("radio", { name: /^Local context\b/ }).check();
   await page.getByLabel("Context file").setInputFiles({
     name: "synthetic-context.md",
     mimeType: "text/markdown",
