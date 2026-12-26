@@ -1439,7 +1439,7 @@ export class AnalysisOrchestrator {
             throw error;
           } finally {
             for (const frame of frames ?? []) {
-              if (frame.path !== citedStill) await rm(frame.path);
+              if (frame.path !== citedStill) await rm(frame.path, { force: true });
             }
           }
         };

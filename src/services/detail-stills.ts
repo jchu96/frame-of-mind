@@ -30,13 +30,19 @@ export async function extractDetailStills(
   for (const seconds of priority) {
     checkCanceled();
     if (duration !== undefined && seconds >= duration) continue;
-    let path = join(scratch, `still-${ordinal}-${seconds}.png`);
+    // Samples are written under their own prefix so a sample can never land
+    // on a kept still, whose name is the picture it shows.
+    let path = join(scratch, `sample-${ordinal}-${seconds}.png`);
     let exactTime: Bound | undefined;
     const position = clock && span ? {clock,span,target:modelBound(clock,seconds,0n,clock.cutLength),captured:(b: Bound) => {exactTime=b;}} : undefined;
     if (await extract(video, secondsToTimestamp(seconds), path, undefined, position) && (!position || exactTime)) {
       if (exactTime) {
         const final = join(scratch,`still-${ordinal}-${boundIndex(exactTime)}.png`);
-        if (final !== path) await rename(path, final);
+        // On a variable frame rate, a picture held across two sampled
+        // instants is the next displayed picture for both. Both labels stay
+        // citable; they share the file already kept for that picture.
+        if (selected.some(still => still.path === final)) await rm(path, { force: true });
+        else await rename(path, final);
         path = final;
       }
       const size = (await stat(path)).size;
@@ -47,7 +53,7 @@ export async function extractDetailStills(
         continue;
       }
     }
-    await rm(path, { force: true });
+    if (!selected.some(still => still.path === path)) await rm(path, { force: true });
   }
   return selected.sort((a, b) => a.seconds - b.seconds);
 }
