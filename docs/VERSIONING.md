@@ -7,7 +7,7 @@ versions for durable schemas and prompts.
 
 | Surface | Current | Change rule |
 |---|---:|---|
-| CLI/package | `0.6.20` | Semantic Versioning |
+| CLI/package | `0.6.21` | Semantic Versioning |
 | `analysis.json` schema | CLI and local Studio: `4` (meeting), `5` (video-only). Hosted Studio: `2`, `3` | increment for breaking shape/meaning |
 | `manifest.json` schema | `2` (meeting), `3` (video-only) | increment for breaking provenance changes |
 | `times.json` sidecar | `2` (default), `3` (speech snapping) | increment for breaking shape/meaning |
@@ -105,6 +105,7 @@ The [CLI and MCP contract](MCP_TOOLS.md) lists the current interfaces.
 - `v0.6.18` tags its release pull request's merge commit. An `analyze` detail reply whose evidence time is on its window's end second is regenerated once, as any other invalid reply is; the request states the range as at or after the start second and before the end second. A candidate lost only for its evidence time is recorded as `evidence_out_of_range` (with `attempts: 2`, or `attempts: 1` on the job transport) where an evidence time past the end was recorded as `schema_validation`. Contract version 1: the code was already in the outcome's enum, and no field is added or removed.
 - `v0.6.19` tags its release pull request's merge commit. `analysis-outcome.json` (schema 2) gains the optional `setAside`: every `analyze` candidate dropped before grading, in first-pass order, with its first-pass `ordinal`, its times as stated and a code (`window_outside_recording` or `window_outside_range`). A run with a `window_outside_recording` entry is `partial`, and a Gemini first-pass reply with a moment at or past the end of what it was sent is regenerated once. Contract version 1, additive: the field may be absent and no field is removed or changes type. The outcome's validator is strict, so roll readers forward before importing bundles that carry it.
 - `v0.6.20` tags its release pull request's merge commit. When low sound sets the local floor, `snap` and `--snap speech` find edges after a 300 Hz high-pass, and `floorDbfs` and `speechAboveFloorDb` then describe the filtered sound. A transcript line is marked `quiet` in fewer cases and in no new one. Contract version 1: no field is added, removed or changes type.
+- `v0.6.21` tags its release pull request's merge commit. An `analyze` detail pass on a variable-frame-rate recording no longer fails with `NOT_FOUND` when two sampled instants show the same held picture. Contract version 1: no field is added, removed or changes type.
 - `v0.3.0` has no tag or GitHub release.
 
 ## Model and dependency updates

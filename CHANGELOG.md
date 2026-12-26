@@ -5,6 +5,25 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.6.21] - 2026-12-26
+
+A release for one fault: **the detail pass failed with `NOT_FOUND` on some variable-frame-rate recordings.** For a moment of 10 seconds or more, the detail pass attaches up to three stills, each named after the picture it shows. On a variable frame rate a still is the next picture displayed after its sampled instant, so where one picture is held across two sampled instants, both stills are the same picture. Through 0.6.20 the second still was written over the first and the cleanup after the detail call deleted that file twice; the second delete failed the run with `NOT_FOUND` after the model had answered. The provider file was then deleted by the run's own cleanup.
+
+### Fixed
+
+- **A picture held across sampled instants is kept once on disk, under every label it was sampled at.** The request carries the same stills and labels as before, and a reply may cite any of them. A sampled still can no longer be written over a kept one.
+
+### Not changed
+
+- Recordings with a constant frame rate, whose sampled instants always show different pictures.
+- Options, output fields, the number and size limit of stills and the contract version.
+
+### Also in this release
+
+- The Local Studio accepts the analysis versions the orchestrator writes (4 and 5).
+- Runtime dependencies: @nuxt/ui 4.13.2, vue 3.5.46, commander 15.1.0, dotenv 18.0.10; development tooling moves to miniflare 5 and Wrangler 4.177.0. A stale nested Vite 8.1.6 (GHSA-p4f5-76q4-ffq7) is gone from the lockfile.
+- Documentation: the README is a front page, with reference detail in `docs/CLI.md`, `docs/CLOCKS.md` and `docs/STUDIES.md`; `docs/AUDIO_CHOICES.md` records the audio models compared.
+
 ## [0.6.20] - 2026-12-16
 
 A release for one fault: **low rumble hid quiet speech.** Through 0.6.19, the quiet-line marks and the speech snap compare each moment with the local noise floor over the whole band. On a recording with steady rumble or mains hum under quiet speech, the rumble set that floor, so audible lines were marked `quiet` and most speech edges came back as `no-boundary`.
