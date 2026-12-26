@@ -55,6 +55,7 @@ type RunOptions = {
   duration?: number;
   audioOnly?: boolean;
   reply?: (request: Request) => Partial<AnalysisDetail>;
+  held?: (clock: RangeClock) => ReturnType<typeof sourceBound>;
 };
 
 async function run(opts: RunOptions = {}) {
@@ -98,7 +99,7 @@ async function run(opts: RunOptions = {}) {
     probeDurationSeconds: async () => opts.duration ?? 50,
     extractScreenshot: async (video, time, path, window, position) => {
       const ok = await (opts.extract ?? decode)(video,time,path,window);
-      if (ok && position) position.captured(sourceBound(position.clock,boundIndex(position.target)));
+      if (ok && position) position.captured(opts.held?.(position.clock) ?? sourceBound(position.clock,boundIndex(position.target)));
       return ok;
     }, buildContactSheet: async () => undefined,
   });
@@ -302,13 +303,13 @@ it("keeps the note within its limit when a removed quote meets a full notes fiel
   expect(notes.endsWith("\nScreen text was not read from a still.")).toBe(true);
 });
 
-it("keeps one still when two sampled instants show the same held picture", async () => {
-  // Variable frame rate: one picture held from 21 s to 39 s is the next
-  // displayed picture for every sampled instant of the 20-40 s window.
+it("keeps every label of a held picture in one file that no sample overwrites", async () => {
+  // One-second ticks: picture 38 is the next displayed picture for the 22,
+  // 30 and 38 s samples, and its kept name matches the 38 s sample's second.
   const scratch = await mkdtemp(join(tmpdir(), "detail-stills-held-"));
   roots.push(scratch);
-  const clock = RangeClock.wholeTicks({ num: 1, den: 1000 }, 60_000n, "unproven");
-  const held = sourceBound(clock, 39_000n);
+  const clock = RangeClock.wholeTicks({ num: 1, den: 1 }, 60n, "unproven");
+  const held = sourceBound(clock, 38n);
   const extract: typeof extractScreenshot = async (_video, _time, path, _window, position) => {
     await writeFile(path, png[24]!, "base64");
     position!.captured(held);
@@ -316,8 +317,15 @@ it("keeps one still when two sampled instants show the same held picture", async
   };
   const window = { ...moments[0]!, start: "00:00:20", end: "00:00:40" };
   const stills = await extractDetailStills("input.mp4", window, 60, scratch, 0, extract, () => {}, clock);
-  expect(stills).toHaveLength(1);
-  expect(stills[0]!.exactTime).toEqual(held);
+  expect(stills.map(still => still.seconds)).toEqual([22, 30, 38]);
+  expect(new Set(stills.map(still => still.path)).size).toBe(1);
   await access(stills[0]!.path);
   expect(await readdir(scratch)).toEqual([basename(stills[0]!.path)]);
+});
+
+it("completes the detail pass when every sample shows one held picture", async () => {
+  const result = await run({ moments: [{ ...moments[0]!, start: "00:00:20", end: "00:00:40" }],
+    held: clock => sourceBound(clock, 900n) });
+  expect(result.analysis.items).toHaveLength(1);
+  expect(result.requests[0]!.parts.filter(part => part.inlineData)).toHaveLength(3);
 });
