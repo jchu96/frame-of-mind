@@ -2,7 +2,7 @@ import {boundIndex,sourceBound} from "../src/domain/source-bound.js";
 import { fixtureSource } from "./helpers/source-clock.js";
 import type { Content, GenerateContentParameters } from "@google/genai";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -13,6 +13,8 @@ import { secondsToTimestamp, timestampToSeconds } from "../src/lib/time.js";
 import { builtInRecipe } from "../src/recipes/index.js";
 import { AnalysisOrchestrator } from "../src/services/analyze.js";
 import { extractScreenshot } from "../src/services/screenshots.js";
+import { extractDetailStills } from "../src/services/detail-stills.js";
+import { RangeClock } from "../src/domain/range-clock.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -298,4 +300,24 @@ it("keeps the note within its limit when a removed quote meets a full notes fiel
   const notes = result.analysis.items[0]!.result.confidenceNotes!;
   expect(notes).toHaveLength(10_000);
   expect(notes.endsWith("\nScreen text was not read from a still.")).toBe(true);
+});
+
+it("keeps one still when two sampled instants show the same held picture", async () => {
+  // Variable frame rate: one picture held from 21 s to 39 s is the next
+  // displayed picture for every sampled instant of the 20-40 s window.
+  const scratch = await mkdtemp(join(tmpdir(), "detail-stills-held-"));
+  roots.push(scratch);
+  const clock = RangeClock.wholeTicks({ num: 1, den: 1000 }, 60_000n, "unproven");
+  const held = sourceBound(clock, 39_000n);
+  const extract: typeof extractScreenshot = async (_video, _time, path, _window, position) => {
+    await writeFile(path, png[24]!, "base64");
+    position!.captured(held);
+    return true;
+  };
+  const window = { ...moments[0]!, start: "00:00:20", end: "00:00:40" };
+  const stills = await extractDetailStills("input.mp4", window, 60, scratch, 0, extract, () => {}, clock);
+  expect(stills).toHaveLength(1);
+  expect(stills[0]!.exactTime).toEqual(held);
+  await access(stills[0]!.path);
+  expect(await readdir(scratch)).toEqual([basename(stills[0]!.path)]);
 });
