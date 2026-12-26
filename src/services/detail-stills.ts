@@ -36,6 +36,13 @@ export async function extractDetailStills(
     if (await extract(video, secondsToTimestamp(seconds), path, undefined, position) && (!position || exactTime)) {
       if (exactTime) {
         const final = join(scratch,`still-${ordinal}-${boundIndex(exactTime)}.png`);
+        // On a variable frame rate, a picture held across two sampled instants
+        // is the next displayed picture for both. Keep it once: a second entry
+        // would share its file, overwrite it and be deleted twice.
+        if (selected.some(still => still.path === final)) {
+          await rm(path, { force: true });
+          continue;
+        }
         if (final !== path) await rename(path, final);
         path = final;
       }
