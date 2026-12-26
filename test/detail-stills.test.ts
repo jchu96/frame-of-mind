@@ -311,6 +311,8 @@ it("keeps every label of a held picture in one file that no sample overwrites", 
   const clock = RangeClock.wholeTicks({ num: 1, den: 1 }, 60n, "unproven");
   const held = sourceBound(clock, 38n);
   const extract: typeof extractScreenshot = async (_video, _time, path, _window, position) => {
+    // A sample must never be written over a file that already exists.
+    await expect(access(path)).rejects.toThrow();
     await writeFile(path, png[24]!, "base64");
     position!.captured(held);
     return true;
@@ -325,6 +327,7 @@ it("keeps every label of a held picture in one file that no sample overwrites", 
 
 it("completes the detail pass when every sample shows one held picture", async () => {
   const result = await run({ moments: [{ ...moments[0]!, start: "00:00:20", end: "00:00:40" }],
+    extract: async (_video, _time, path) => { await writeFile(path, png[24]!, "base64"); return true; },
     held: clock => sourceBound(clock, 900n) });
   expect(result.analysis.items).toHaveLength(1);
   expect(result.requests[0]!.parts.filter(part => part.inlineData)).toHaveLength(3);
