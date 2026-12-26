@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { createD1RunStore } from "../server/data/d1";
 import {
   importValues,
@@ -350,11 +350,11 @@ describe("D1 projection contract", () => {
   });
 
   test("uses real local D1 semantics for migrations, mixed versions, and collisions", async () => {
-    const miniflare = new Miniflare({
+    const miniflare = new Miniflare(convertV4MiniflareOptions({
       modules: true,
       script: "export default { fetch() { return new Response('ok'); } }",
       d1Databases: { DB: "frame-of-mind-projection-test" },
-    });
+    }));
     try {
       const database = await miniflare.getD1Database("DB");
       const migrations = await Promise.all([
@@ -470,11 +470,11 @@ describe("D1 projection contract", () => {
   });
 
   test("fails the D1 principal migration closed with a named legacy-row error", async () => {
-    const miniflare = new Miniflare({
+    const miniflare = new Miniflare(convertV4MiniflareOptions({
       modules: true,
       script: "export default { fetch() { return new Response('ok'); } }",
       d1Databases: { DB: "frame-of-mind-legacy-migration-test" },
-    });
+    }));
     try {
       const database = await miniflare.getD1Database("DB");
       const [initial, video, principalMigration] = await Promise.all([

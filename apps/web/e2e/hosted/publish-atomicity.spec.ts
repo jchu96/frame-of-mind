@@ -1,5 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
-import { Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { test, expect } from "@playwright/test";
 import { analysisDigest } from "../../../../src/domain/integrity";
 import { publishHostedRun } from "../../../workflows/src/publication";
@@ -12,11 +12,11 @@ test("publish step validates the pair and the partial-write fixture rolls back",
   expect(validation).toBeGreaterThan(-1);
   expect(projection).toBeGreaterThan(validation);
 
-  const miniflare = new Miniflare({
+  const miniflare = new Miniflare(convertV4MiniflareOptions({
     modules: true,
     script: "export default { fetch() { return new Response('ok'); } }",
     d1Databases: { DB: `fom-e2e-publish-${crypto.randomUUID()}` },
-  });
+  }));
   try {
     const database = await miniflare.getD1Database("DB");
     const migrations = new URL("../../db/migrations/", import.meta.url);
